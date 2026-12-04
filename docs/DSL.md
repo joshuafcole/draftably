@@ -1262,7 +1262,7 @@ can draw:
 | `was-at=x,y`   | `~node`, `~group`, `node`, `group` | The top-left corner before the change, in the parent's content area as `pin` and `stay` give it. |
 | `was-size=w,h` | `~node`, `node`                    | The width and height before the change.                                                          |
 
-`check` refuses `was`, `was-shape` and `was-count` on a line with no `~` mark, and every was word on a `+` or `-` line. `was-at` and `was-size` are the exception: an old place or size is a change of layout only, so they also go on a line with no mark. Such an object is not changed. It draws its ghost, the legend counts it as `moved` or `resized` and not as `changed`, and the file is a diff, so it draws in change colors. A `~` line with `was-at` behaves as it did, counted under both. `compare` writes them for you.
+`check` refuses `was`, `was-shape` and `was-count` on a line with no `~` mark, and every was word on a `+` or `-` line. `was-at` and `was-size` are the exception: an old place or size is a change of layout only, so they also go on a line with no mark. Such an object is not changed. It draws its ghost, the legend counts it as `moved` or `resized` and not as `changed`, and the file is a diff, so it draws in change colors. A `~` line with `was-at` behaves as it did, counted under both. `compare` writes them for you. A timeline row or band takes none of them: its dates place it, so `check` refuses `was-at` and `was-size` there too.
 
 `was-at=` and `was-size=` draw on the merged drawing itself, in the changed mark's amber, as a
 dotted ghost of the old box. The ghost of a box that moved clear of where it was takes one

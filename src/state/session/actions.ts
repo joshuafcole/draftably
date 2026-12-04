@@ -153,6 +153,7 @@ export function createActions(
   };
 
   function startCodeEdit(id: string) {
+    if (s.readOnly()) return;
     finishInlineEdit(true);
     commitCodeEdit();
     const node = findNode(s.doc, id),
@@ -187,6 +188,7 @@ export function createActions(
 
   /** A table node from a pasted table's body, at the middle of the view, selected. */
   function addTable(body: string[]) {
+    if (s.readOnly()) return '';
     const code: CodeBlock = {
         ...codeFromBody(body, true),
         table: true,

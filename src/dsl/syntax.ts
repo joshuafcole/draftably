@@ -2073,6 +2073,11 @@ function validateReferences(m: Model) {
         o.line,
       );
       assert(
+        !o.wasAt,
+        `${o.id} is a band of timeline ${scope}, placed by its rows' dates; remove was-at=.`,
+        o.line,
+      );
+      assert(
         m.objects.some(x => x.parent === o.id),
         `Band ${o.id} has no rows, so it has nothing to draw. Put a row in=${o.id} or remove the band.`,
         o.line,
@@ -2097,6 +2102,11 @@ function validateReferences(m: Model) {
     assert(
       !o.status && o.was === undefined,
       `${o.id} is a timeline row; a row can't carry a change mark or was= yet.`,
+      o.line,
+    );
+    assert(
+      !o.wasAt && !o.wasSize,
+      `${o.id} is a timeline row, placed and sized by its dates; remove was-at= and was-size=.`,
       o.line,
     );
     assert(

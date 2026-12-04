@@ -156,11 +156,30 @@ describe('a read-only session', () => {
     expect(s.transact('Rename', d => void (d.graph.nodes[0].title = 'Changed'))).toBe(false);
     s.startInlineEdit('a');
     expect(s.inlineEditId()).toBe(null);
+    // A pasted table is an edit too.
+    expect(s.addTable(['a\tb'])).toBe('');
     expect(s.snapshot()).toBe(before);
 
     s.setReadOnly(false);
     s.startInlineEdit('a');
     expect(s.inlineEditId()).toBe('a');
+    s.dispose();
+  });
+
+  it('opens no code editor until it takes edits', async () => {
+    const s = await open(
+      { readOnly: true },
+      SOURCE.replace(
+        'node a "Alpha" in=lane',
+        'node a "Alpha" in=lane shape=code <<SQL\nselect 1\nSQL',
+      ),
+    );
+    s.startInlineEdit('a');
+    s.startCodeEdit('a');
+    expect(s.codeEditId()).toBe(null);
+    s.setReadOnly(false);
+    s.startCodeEdit('a');
+    expect(s.codeEditId()).toBe('a');
     s.dispose();
   });
 

@@ -327,6 +327,16 @@ ${edge}`;
       ),
     ).toMatch(/inside the span/);
     expect(errorOf('node a "A" at=2025-01-01')).toMatch(/sits in no timeline/);
+    // A row and a band are placed by dates, so neither has an old place or size to draw.
+    expect(errorOf('layout root timeline\nnode a "A" at=2025-01-01 was-at=10,10')).toMatch(
+      /timeline row.*remove was-at= and was-size=/,
+    );
+    expect(errorOf('layout root timeline\nnode a "A" at=2025-01-01 was-size=80,40')).toMatch(
+      /timeline row/,
+    );
+    expect(
+      errorOf('layout root timeline\ngroup b "B" was-at=0,0\nnode a "A" in=b at=2025-01-01'),
+    ).toMatch(/band of timeline root.*remove was-at=/);
     expect(
       errorOf(`group t "T"
 layout t timeline

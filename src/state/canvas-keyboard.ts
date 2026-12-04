@@ -319,6 +319,7 @@ export function copyShapes(e: ClipboardEvent) {
  * clipboard text untrimmed, so an empty cell at a row's end still counts.
  */
 export function pasteTable(e: ClipboardEvent) {
+  if (activeSession().readOnly()) return false;
   const table = pastedTable(e.clipboardData?.getData('text/plain') ?? '');
   if (!table) return false;
   e.preventDefault();

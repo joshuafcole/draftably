@@ -281,7 +281,7 @@ today=DATE`, or `layout root timeline` for the whole drawing. Each node in the g
   move there. Edges from rows to boxes outside the timeline route normally (a fix to the code
   it touched); an edge between two rows draws on the chart as a dated elbow arrow. An edge can't
   end on a milestone, so make a release a point row when the graph needs it. No
-  `near`/`pin`/`size` on rows; dates place them.
+  `near`/`pin`/`size`, change marks or was words on rows (nor `was-at` on bands); dates place them.
   **Fits** elapsed time and durations. **Doesn't fit** order alone; use `sequence`.
 - One object made of parts, a table, or a list of boxes with no edges of their own:
   `layout groupId cells` (see Cells). **Fits** a request body, a record, a schema, a checklist.
@@ -449,17 +449,17 @@ Rows are read-only in the Editor; edit the body in the source.
 Use these only when automatic layout needs a nudge. Positions are relative to the parent's
 content area.
 
-| Statement                                           | Meaning                                                                                                                                                                                                                 |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `near id ref side=right\|left\|above\|below gap=28` | Place beside a sibling, or beside the sibling group holding `ref`, lined up with `ref`. `strength=required` enforces it.                                                                                                |
-| `order scope id1 id2 ...`                           | Preferred order of a scope's children.                                                                                                                                                                                  |
-| `align x\|y id1 id2 ...`                            | Align sibling centers. `strength=required` locks them.                                                                                                                                                                  |
-| `size id width=164 height=56`                       | Requested node size; `height=auto` fits the title, `min-height=` sets a floor under it; a diamond stays square.                                                                                                         |
-| `nudge id dx= dy=`                                  | Offset from the automatic position.                                                                                                                                                                                     |
-| `pin id x= y=`                                      | Exact position; layout never moves it. Use sparingly.                                                                                                                                                                   |
-| `stay id x= y= weight=8`                            | Soft position. The viewer's tools write these; leave them.                                                                                                                                                              |
-| `route edge via=x1,y1;x2,y2`                        | Points a line passes through, relative to the container holding both ends. Soft: gives way if a point lands in a box (`check` says `route-gave-way`); `strength=required` holds. The viewer's bend handles write these. |
-| `label edge at=0.4 offset=12`                       | A line's label `at` a fraction along it (0 at its source) and `offset` px off it, positive to the left of its way. Clear of the line, it takes a leader back.                                                           |
+| Statement                                           | Meaning                                                                                                                                                                                                                                          |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `near id ref side=right\|left\|above\|below gap=28` | Place beside a sibling, or beside the sibling group holding `ref`, lined up with `ref`. `strength=required` enforces it.                                                                                                                         |
+| `order scope id1 id2 ...`                           | Preferred order of a scope's children.                                                                                                                                                                                                           |
+| `align x\|y id1 id2 ...`                            | Align sibling centers. `strength=required` locks them.                                                                                                                                                                                           |
+| `size id width=164 height=56`                       | Requested node size; `height=auto` fits the title, `min-height=` sets a floor under it; a diamond stays square.                                                                                                                                  |
+| `nudge id dx= dy=`                                  | Offset from the automatic position.                                                                                                                                                                                                              |
+| `pin id x= y=`                                      | Exact position; layout never moves it. Use sparingly.                                                                                                                                                                                            |
+| `stay id x= y= weight=8`                            | Soft position. The viewer's tools write these; leave them.                                                                                                                                                                                       |
+| `route edge via=x1,y1;x2,y2`                        | Points a line passes through, relative to the container holding both ends. Soft: gives way if a point lands in a box (`check` says `route-gave-way`); `strength=required` holds. The viewer's bend handles write these.                          |
+| `label edge at=0.4 offset=12`                       | A line's label `at` a fraction along it (0 at its source) and `offset` px off it, positive to the left of its way. Clear of the line, it takes a dotted leader back (drawn for you; not `leader=on` on notes or `labels=leader` on code ranges). |
 
 ## Guidance
 
