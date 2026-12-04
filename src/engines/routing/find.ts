@@ -9,6 +9,8 @@ import {
   compress,
   distance,
   EPS,
+  inflate,
+  insideLength,
   lengthOf,
   pathLength,
   round,
@@ -412,39 +414,97 @@ function findAmong(
     // square to its sides, a stub out, and turns in the gap between them, never along a box.
     const ca = center(a),
       cb = center(b),
+      facing = (x: Side, p: Point, q: Point) =>
+        vector[x].x * (q.x - p.x) + vector[x].y * (q.y - p.y),
       toward = (sides: Side[], p: Point, q: Point) =>
         ctx.facingFans
-          ? sides.reduce((x, y) =>
-              vector[y].x * (q.x - p.x) + vector[y].y * (q.y - p.y) >
-              vector[x].x * (q.x - p.x) + vector[x].y * (q.y - p.y) + EPS
-                ? y
-                : x,
-            )
+          ? sides.reduce((x, y) => (facing(y, p, q) > facing(x, p, q) + EPS ? y : x))
           : sides[0],
-      fs = toward(from, ca, cb),
-      ts = toward(to, cb, ca),
       // An end at a code range or row keeps its line on the range's side.
       at = (v: number | undefined, x: Side) =>
         typeof v === 'number' && LEVEL_SIDES.includes(x) ? v : 0,
-      start = port(a, fs, at(cfg.fromAt, fs)),
-      end = port(b, ts, at(cfg.toAt, ts)),
       n = s.clearance + 3,
-      as = { x: start.x + vector[fs].x * n, y: start.y + vector[fs].y * n },
-      bs = { x: end.x + vector[ts].x * n, y: end.y + vector[ts].y * n },
       upright = (x: Side) => x === 'top' || x === 'bottom',
-      bridge = !upright(fs)
-        ? upright(ts)
-          ? [{ x: bs.x, y: as.y }]
-          : [
-              { x: (as.x + bs.x) / 2, y: as.y },
-              { x: (as.x + bs.x) / 2, y: bs.y },
-            ]
-        : upright(ts)
-          ? [
-              { x: as.x, y: (as.y + bs.y) / 2 },
-              { x: bs.x, y: (as.y + bs.y) / 2 },
-            ]
-          : [{ x: as.x, y: bs.y }];
+      // The boxes a line runs through, other than its own ends: what a reader sees as broken
+      // (check's edge-through-node). A line on a box's border is hidden in it, so it counts.
+      boxes = [...rects].filter(([id, r]) => id !== e.from && id !== e.to && !r.frame),
+      crossed = (ps: Point[]) =>
+        boxes.filter(([, r]) => insideLength(ps, inflate(r, 1)) > EPS).length,
+      // How far a stub can leave side `x` at `p` before it meets another box: half the gap to
+      // the nearest one in its way, so the line runs down the middle of the gap.
+      room = (x: Side, p: Point) => {
+        let gap = Infinity;
+        for (const [, r] of boxes) {
+          const d = upright(x)
+            ? p.x > r.x && p.x < r.x + r.w
+              ? x === 'top'
+                ? p.y - (r.y + r.h)
+                : r.y - p.y
+              : Infinity
+            : p.y > r.y && p.y < r.y + r.h
+              ? x === 'left'
+                ? p.x - (r.x + r.w)
+                : r.x - p.x
+              : Infinity;
+          if (d >= 0) gap = Math.min(gap, d);
+        }
+        return Math.min(n, gap / 2);
+      },
+      // Out square, a stub `na`/`nb` long, and across: in the middle between the stubs, or, with
+      // `outer` and both ends on the same side, round the outside of the farther one.
+      squareOut = (fs: Side, ts: Side, start: Point, end: Point, na = n, nb = n, outer = false) => {
+        const as = { x: start.x + vector[fs].x * na, y: start.y + vector[fs].y * na },
+          bs = { x: end.x + vector[ts].x * nb, y: end.y + vector[ts].y * nb },
+          far = (u: number, v: number, x: Side) =>
+            x === 'right' || x === 'bottom' ? Math.max(u, v) : Math.min(u, v),
+          mx = outer && fs === ts && !upright(fs) ? far(as.x, bs.x, fs) : (as.x + bs.x) / 2,
+          my = outer && fs === ts && upright(fs) ? far(as.y, bs.y, fs) : (as.y + bs.y) / 2,
+          bridge = !upright(fs)
+            ? upright(ts)
+              ? [{ x: bs.x, y: as.y }]
+              : [
+                  { x: mx, y: as.y },
+                  { x: mx, y: bs.y },
+                ]
+            : upright(ts)
+              ? [
+                  { x: as.x, y: my },
+                  { x: bs.x, y: my },
+                ]
+              : [{ x: as.x, y: bs.y }];
+        return compress([start, as, ...bridge, bs, end]);
+      },
+      fs0 = toward(from, ca, cb),
+      ts0 = toward(to, cb, ca),
+      // A lane's waypoints can double back on a stand-in, so it keeps the plain corner.
+      search = ctx.facingFans && !cfg.waypoints?.length,
+      line = (fs: Side, ts: Side, fitted = false) => {
+        const start = port(a, fs, at(cfg.fromAt, fs)),
+          end = port(b, ts, at(cfg.toAt, ts));
+        if (!ctx.facingFans || cfg.waypoints?.length)
+          return [compress([start, { x: end.x, y: start.y }, end])];
+        if (!fitted) return [squareOut(fs, ts, start, end)];
+        const na = room(fs, start),
+          nb = room(ts, end);
+        return [squareOut(fs, ts, start, end, na, nb), squareOut(fs, ts, start, end, na, nb, true)];
+      };
+    // The sides that face each other, square out of and into them, unless that line runs
+    // through a box and another does not: with boxes pinned flush round an end, every side's
+    // full stub can land in a neighbour, so the others are tried with stubs that fit their gaps.
+    let pick = { fs: fs0, ts: ts0, points: line(fs0, ts0)[0] },
+      count = crossed(pick.points);
+    if (search && count)
+      choose: for (const fs of [fs0, ...from.filter(x => x !== fs0)])
+        for (const ts of [ts0, ...to.filter(x => x !== ts0)])
+          for (const points of line(fs, ts, true)) {
+            const c = crossed(points);
+            if (c < count) {
+              pick = { fs, ts, points };
+              count = c;
+            }
+            if (!count) break choose;
+          }
+    const { fs, ts, points } = pick;
     return {
       id: e.id,
       from: e.from,
@@ -453,11 +513,7 @@ function findAmong(
       toSide: ts,
       fromOffset: 0,
       toOffset: 0,
-      // A lane's waypoints can double back on a stand-in: it keeps the plain corner.
-      points:
-        ctx.facingFans && !cfg.waypoints?.length
-          ? compress([start, as, ...bridge, bs, end])
-          : compress([start, { x: end.x, y: start.y }, end]),
+      points,
       blocked: true,
       reason: 'No clear route within the search budget and current side / waypoint constraints.',
     };

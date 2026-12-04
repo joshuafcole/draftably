@@ -430,3 +430,58 @@ layout root engine=compound-flow direction=down
     expect([2, 4]).toContain(r.points.length);
   });
 });
+
+describe('a line with no clear route', () => {
+  // A box pinned with a neighbour 4–6 px off every side: no line reaches it clear, so the router
+  // draws one anyway. It must not take the facing side through the box flush against it when a
+  // line down the gap beside it crosses nothing (the regression Callsheet's boxed-in map found).
+  const BOXED = `
+node alerts "Breaking alerts"
+node archive "Archive"
+node cms "CMS" in=pipeline
+node desk "Editing desk"
+node digest "Digest"
+node inbox "Wire inbox"
+group pipeline "Publishing pipeline"
+node search "Search index"
+edge feeds archive -> search
+edge indexes cms -> search
+pin alerts x=214 y=200
+pin archive x=0 y=200
+pin desk x=400 y=140
+pin digest x=400 y=260
+pin inbox x=584 y=200
+pin search x=400 y=200
+size digest width=220 height=auto min-height=160
+`;
+  const inside = (r: Route, box: { x: number; y: number; w: number; h: number }) =>
+    r.points.slice(1).some((b, i) => {
+      const a = r.points[i];
+      return upright(a, b)
+        ? a.x >= box.x &&
+            a.x <= box.x + box.w &&
+            Math.max(a.y, b.y) > box.y &&
+            Math.min(a.y, b.y) < box.y + box.h
+        : level(a, b) &&
+            a.y >= box.y &&
+            a.y <= box.y + box.h &&
+            Math.max(a.x, b.x) > box.x &&
+            Math.min(a.x, b.x) < box.x + box.w;
+    });
+
+  it('runs down a gap beside a boxed-in end rather than through its neighbour', async () => {
+    const { rect, line } = await route(BOXED);
+    const r = line('indexes');
+    expect(r.blocked).toBe(true);
+    // Not through the desk 4 px above the search box, nor hidden on any box's border.
+    for (const box of ['desk', 'alerts', 'inbox', 'digest'])
+      expect(inside(r, rect(box))).toBe(false);
+  });
+
+  it('keeps the facing sides when every line crosses a box', async () => {
+    const { line } = await route(BOXED);
+    const r = line('feeds');
+    // Round Breaking alerts means along a border; straight through it is the honest break.
+    expect([r.fromSide, r.toSide]).toEqual(['right', 'left']);
+  });
+});
