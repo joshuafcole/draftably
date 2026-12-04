@@ -1,7 +1,11 @@
-import { conflicts, parallelConflicts } from './conflicts.ts';
+import { pairSums } from './conflicts.ts';
 import { BORDER_WEIGHT } from './cost.ts';
 import { center, cmp, distance, EPS, inflate, round, segments, SIDES, vector } from './geometry.ts';
 import { TIGHT_PITCH } from './ports.ts';
+
+// How far in from a corner a port sits (`port` clamps offsets the same).
+const PORT_INSET = 10;
+export const BLOCKED_PENALTY = 1e8;
 import { settings } from './settings.ts';
 import type {
   Box,
@@ -15,6 +19,7 @@ import type {
   RouteMetrics,
   RoutingOptions,
   Side,
+  Work,
 } from './types.ts';
 
 /** The drawing as the passes change it. */
@@ -25,6 +30,9 @@ export interface RouteState {
 }
 
 // Gate a group's header bands to the terminal lines of a route through a member's top.
+/** Room a line keeps round a soft group's title text. */
+const TITLE_CLEAR = 4;
+
 export function gate(obs: Obstacle[], start: Point, fs: Side, end: Point, ts: Side) {
   if (!obs.some(r => r.gates)) return obs;
   const gates = [...(fs === 'top' ? [start.x] : []), ...(ts === 'top' ? [end.x] : [])];
@@ -44,6 +52,7 @@ export function createContext(input: RouteInput, rawOptions: RoutingOptions) {
   for (const [id, g] of groups) if (g.collapsed) rects.set(id, { ...g, shape: 'box' });
   const all = new Map<string, Box | RouteGroupInput>([...groups, ...rects]);
   const state: RouteState = { routes: [], fixedPlans: new Set() };
+  const work: Work = { left: rawOptions.work ?? Infinity, out: false };
   const near: NearBox[] = s.standoff
     ? [
         // A group's frame stub stands for the group, whose border is already in the list.
@@ -120,19 +129,60 @@ export function createContext(input: RouteInput, rawOptions: RoutingOptions) {
       slots(Math.min(TIGHT_PITCH, gap)) > full
     );
   };
+  // Lines that end on each group's frame stub.
+  const frameLines = new Map<string, number>();
+  for (const e of edges)
+    for (const id of new Set([e.from, e.to]))
+      if (rects.get(id)?.frame) frameLines.set(id, (frameLines.get(id) ?? 0) + 1);
+  // More than one line ends on frame stub `id`: they fan out round the middle of its side.
+  const fanIn = (id: string) => facingFans && (frameLines.get(id) ?? 0) > 1;
+  // The span along side `side` of frame stub `id` above the members flush against that side,
+  // a port's inset in from each end: a table's header band beside its title. Null when no member
+  // sits flush, or the band is too short for a port.
+  const headerBand = (id: string, side: Side): [number, number] | null => {
+    const r = rects.get(id);
+    if (!facingFans || !r?.frame || (side !== 'left' && side !== 'right')) return null;
+    const g = r.parentId!,
+      edge = side === 'left' ? r.x : r.x + r.w,
+      flush = [...rects.values()].filter(
+        m =>
+          !m.frame &&
+          ancestors(m.id).includes(g) &&
+          Math.abs((side === 'left' ? m.x : m.x + m.w) - edge) < 1,
+      );
+    if (!flush.length) return null;
+    const lo = r.y + PORT_INSET,
+      hi = Math.min(...flush.map(m => m.y)) - PORT_INSET;
+    return hi >= lo ? [lo, hi] : null;
+  };
   const flowOf = (e: RouteEdge) =>
     [e.cfg.flow, rawOptions.direction].find(d => d === 'right' || d === 'down');
   // Each route's score when `findIn` chose it, to weigh a gated route against an open one.
   const scores = new WeakMap<Route, number>();
   const obsFor = (e: RouteEdge, open = openBands.has(e.id)) => {
     const allowed = new Set([...ancestors(e.from), ...ancestors(e.to)]),
+      // A line that ends on a group's frame meets the border from outside. The frame stub stands
+      // for the group, so the members and title flush against the border must not block the
+      // line's last run (a table's cells fill it to the border on every side).
+      framed = facingFans
+        ? new Set(
+            [e.from, e.to]
+              .filter(id => rects.get(id)?.frame)
+              .map(id => rects.get(id)!.parentId!)
+              .filter(
+                g => ![e.from, e.to].some(id => !rects.get(id)?.frame && ancestors(id).includes(g)),
+              ),
+          )
+        : new Set<string>(),
       // A frame stub (a line's end on an open group's frame) covers the group's members: it
       // blocks only its own lines, which must not run inside the group. Others see the group.
       obstacles: Obstacle[] = [...rects.values()]
         .filter(r => !r.frame || r.id === e.from || r.id === e.to)
+        .filter(r => r.frame || !ancestors(r.id).some(g => framed.has(g)))
         .map(r => inflate(r, s.clearance));
     for (const [id, g] of groups) {
       if (g.collapsed) continue;
+      if (framed.has(id)) continue;
       if (!allowed.has(id)) obstacles.push(inflate(g, s.clearance));
       else {
         // The title blocks the header band. Beside it, a line may cross the band
@@ -164,6 +214,10 @@ export function createContext(input: RouteInput, rawOptions: RoutingOptions) {
           });
       }
     }
+    // A soft group's title, a few units out, blocks every line: no border gives way round it.
+    for (const t of input.titles ?? []) obstacles.push(inflate(t, TITLE_CLEAR));
+    for (const t of input.marks ?? [])
+      obstacles.push(e.ranges?.includes(t.id) ? { id: t.id, ...t.text } : t);
     const common = ancestors(e.from).find(id => ancestors(e.to).includes(id))!;
     const g = groups.get(common);
     if (g) {
@@ -177,18 +231,28 @@ export function createContext(input: RouteInput, rawOptions: RoutingOptions) {
     }
     return obstacles;
   };
+  const buses = new Set(edges.filter(e => e.cfg.plan?.bus).map(e => e.id));
   const metrics = (rs: Route[]): RouteMetrics => {
     let crossings = 0,
       shared = 0,
       lanePairs = 0,
       laneDeficit = 0,
       minGap = Infinity;
+    // Lines of one org-chart bus share a stem and a bar and never cross once they part
+    // (`orgPlans`). They stay as planned, so leaving their meets out changes no choice.
+    const fixed = (r: Route) => state.fixedPlans.has(r.id) && buses.has(r.id),
+      start = (r: Route) => r.points[0];
     for (let i = 0; i < rs.length; i++) {
-      const used = rs.slice(0, i),
-        c = conflicts(rs[i].points, used),
-        p = parallelConflicts(rs[i].points, used, s.edgeGap);
-      crossings += c.crossings;
-      shared += c.shared;
+      const r = rs[i],
+        used = rs
+          .slice(0, i)
+          .filter(
+            q => !fixed(r) || !fixed(q) || start(q).x !== start(r).x || start(q).y !== start(r).y,
+          ),
+        // Most lines are the same from one call to the next: their pairs' terms are kept.
+        p = pairSums(r.points, used, s.edgeGap);
+      crossings += p.crossings;
+      shared += p.shared;
       lanePairs += p.lanePairs;
       laneDeficit += p.laneDeficit;
       if (p.minGap !== null) minGap = Math.min(minGap, p.minGap);
@@ -210,7 +274,7 @@ export function createContext(input: RouteInput, rawOptions: RoutingOptions) {
   const total = (rs: Route[]) => {
     const m = metrics(rs);
     return (
-      m.blocked * 1e8 +
+      m.blocked * BLOCKED_PENALTY +
       m.length +
       m.bends * s.bendPenalty +
       m.crossings * s.crossingPenalty +
@@ -221,7 +285,7 @@ export function createContext(input: RouteInput, rawOptions: RoutingOptions) {
   // A route that leaves or enters by a side pointing away from its other end took the long way
   // round, often because the facing side was full when it was routed. Edges routed later may
   // have moved off since, so the improvement passes try it again.
-  const far = (r: Route) => {
+  const far = (r: Pick<Route, 'from' | 'to' | 'fromSide' | 'toSide'>) => {
     if (r.from === r.to) return false;
     const ca = center(rects.get(r.from)!),
       cb = center(rects.get(r.to)!),
@@ -234,6 +298,7 @@ export function createContext(input: RouteInput, rawOptions: RoutingOptions) {
   };
   return {
     rawOptions,
+    work,
     facingFans,
     titleBands,
     began,
@@ -249,6 +314,8 @@ export function createContext(input: RouteInput, rawOptions: RoutingOptions) {
     syncOpen,
     beyond,
     crowdedSide,
+    fanIn,
+    headerBand,
     flowOf,
     scores,
     obsFor,

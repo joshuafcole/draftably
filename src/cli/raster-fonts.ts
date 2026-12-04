@@ -1,13 +1,14 @@
 /**
  * The bundled diagram fonts as TrueType files on disk, for the PNG and PDF writers. resvg and
  * PDFKit read TrueType, not WOFF2, and resvg loads fonts reliably only from files. The TrueType
- * files are the WOFF2 files in `src/assets/fonts`, decompressed; only the CLI ships them.
+ * files hold the same glyphs as the WOFF2 files in `src/assets/fonts`; only the CLI ships them.
+ * `scripts/subset-fonts.py` builds both sets. Neither path falls back to a system font.
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FACES, type FaceId } from '../model/fonts';
+import type { FaceId } from '../model/fonts';
 import sans500 from './fonts/inter-latin-500-normal.ttf?inline';
 import sans600 from './fonts/inter-latin-600-normal.ttf?inline';
 import serif600 from './fonts/source-serif-4-latin-600-normal.ttf?inline';
@@ -43,21 +44,4 @@ export function fontFiles(): Record<FaceId, string> {
   return (files = out);
 }
 
-/** The family each face's TrueType file registers under in resvg: its typographic family name. */
-const REGISTERED: Record<FaceId, string> = {
-  'sans-500': 'Inter',
-  'sans-600': 'Inter',
-  'serif-600': 'Source Serif 4',
-  'mono-500': 'JetBrains Mono',
-};
-
-/**
- * `svg` with each hashed diagram family renamed to the family resvg registers for its face. resvg
- * tries only the first family in a `font-family` list and then draws in its default, so the
- * hashed name, which no file carries, would turn every face into Inter.
- */
-export function rasterFamilies(svg: string) {
-  for (const id of Object.keys(FACES) as FaceId[])
-    svg = svg.replaceAll(FACES[id].family, REGISTERED[id]);
-  return svg;
-}
+export { rasterFamilies } from '../model/raster';

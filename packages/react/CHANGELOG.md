@@ -1,5 +1,129 @@
 # @draftably/react
 
+## 0.14.0
+
+### Patch Changes
+
+- Updated dependencies [2a41e83]
+- Updated dependencies [2a41e83]
+- Updated dependencies [c962cb0]
+- Updated dependencies [e1e1531]
+- Updated dependencies [29dd359]
+  - @draftably/runtime@0.14.0
+  - @draftably/editor@0.14.0
+
+## 0.13.0
+
+### Patch Changes
+
+- Updated dependencies [6d81934]
+- Updated dependencies [6d81934]
+  - @draftably/runtime@0.13.0
+  - @draftably/editor@0.13.0
+
+## 0.12.0
+
+### Patch Changes
+
+- Updated dependencies [0cba7b6]
+- Updated dependencies [67a7555]
+- Updated dependencies [b15b2f1]
+- Updated dependencies [7dfc0c4]
+- Updated dependencies [a01426e]
+- Updated dependencies [91bbcf3]
+- Updated dependencies [a2f2e89]
+- Updated dependencies [fdd349a]
+- Updated dependencies [fb2a61c]
+- Updated dependencies [c5ff4ae]
+  - @draftably/editor@0.12.0
+  - @draftably/runtime@0.12.0
+
+## 0.11.1
+
+### Patch Changes
+
+- Updated dependencies [2370558]
+- Updated dependencies [ae52127]
+- Updated dependencies [4678867]
+- Updated dependencies [21cbcff]
+- Updated dependencies [48bc8d6]
+  - @draftably/runtime@0.11.1
+  - @draftably/editor@0.11.1
+
+## 0.11.0
+
+### Minor Changes
+
+- ae3414b: New releases use the Functional Source License, FSL-1.1-MIT, in place of MIT. You can use, change and redistribute the code for any purpose except a competing commercial product or service. Each release becomes MIT two years after its release date. Versions already on npm (0.10.0 and older) stay MIT.
+
+### Patch Changes
+
+- Updated dependencies [7b61ef4]
+- Updated dependencies [9d8883d]
+- Updated dependencies [7b61ef4]
+- Updated dependencies [8753fa9]
+- Updated dependencies [8753fa9]
+- Updated dependencies [ae3414b]
+  - @draftably/runtime@0.11.0
+  - @draftably/editor@0.11.0
+
+## 0.10.0
+
+### Patch Changes
+
+- Updated dependencies [25852bf]
+- Updated dependencies [76fe166]
+- Updated dependencies [bb96cfe]
+- Updated dependencies [61825b7]
+- Updated dependencies [7704141]
+- Updated dependencies [86a9834]
+- Updated dependencies [9e31121]
+- Updated dependencies [dc93b3f]
+  - @draftably/editor@0.10.0
+  - @draftably/runtime@0.10.0
+
+## 0.9.0
+
+### Patch Changes
+
+- Updated dependencies [3f77d2b]
+- Updated dependencies [caca35c]
+- Updated dependencies [c34d585]
+- Updated dependencies [6c536fe]
+- Updated dependencies [b7f43ad]
+- Updated dependencies [4073fa0]
+- Updated dependencies [443cceb]
+  - @draftably/runtime@0.9.0
+  - @draftably/editor@0.9.0
+
+## 0.8.0
+
+### Patch Changes
+
+- Updated dependencies [609b3d7]
+- Updated dependencies [2821fb9]
+- Updated dependencies [4703419]
+- Updated dependencies [8f209cc]
+- Updated dependencies [424d4f6]
+- Updated dependencies [a33dc44]
+- Updated dependencies [58f2712]
+- Updated dependencies [dc74563]
+- Updated dependencies [f7e76e2]
+  - @draftably/runtime@0.8.0
+  - @draftably/editor@0.8.0
+
+## 0.7.0
+
+### Patch Changes
+
+- Updated dependencies [884a002]
+- Updated dependencies [ad2c8a9]
+- Updated dependencies [6a0cd1e]
+- Updated dependencies [57965e9]
+- Updated dependencies [43dd8ff]
+  - @draftably/runtime@0.7.0
+  - @draftably/editor@0.7.0
+
 ## 0.6.0
 
 ### Patch Changes

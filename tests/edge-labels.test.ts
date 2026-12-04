@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { checkSource } from '../src/dsl/compile';
+import { checkSource, compile } from '../src/dsl/compile';
 import { overlaps } from '../src/model/geometry';
 import { resolveAppearance } from '../src/model/appearance';
 import { edgeLabelLines, edgeLabelSize, LABEL_WRAP } from '../src/model/labels';
-import { placeEdgeLabel, placeEdgeLabels, roomForLabel } from '../src/model/routes';
+import fs from 'node:fs';
+import { ARROW_REACH } from '../src/model/markers';
+import { projectScene, visibleRects } from '../src/dsl/project';
+import { computeRoutes, placeEdgeLabel, placeEdgeLabels, roomForLabel } from '../src/model/routes';
+import { buildStaticScene } from '../src/model/static-scene';
 import type { Point, Rect } from '../src/model/types';
 
 const rectOf = (l: { x: number; y: number; w: number; h: number }): Rect => ({
@@ -25,6 +29,72 @@ const distance = (p: Point, route: Point[]) =>
   );
 
 describe('edge label placement', () => {
+  it('leaves a stayed endpoint in place while making room for its label', async () => {
+    const source = fs.readFileSync(
+      'docs/intent/diagram-quality/corpus/draftably-code-layers/e2.draft',
+      'utf8',
+    );
+    const scene = await compile(source);
+    const plain = await compile(
+      source.replace(
+        'edge l13 package -> components "viewer build"',
+        'edge l13 package -> components',
+      ),
+    );
+    expect(
+      Math.abs(scene.byId.get('components')!.localY - plain.byId.get('components')!.localY),
+    ).toBeLessThanOrEqual(1);
+    const doc = projectScene(scene),
+      { vg, rects } = visibleRects(doc);
+    const route = computeRoutes(doc, vg, rects, { previous: [] }).routes.find(r => r.id === 'l13')!;
+    expect(distance(route.label!, route.points)).toBe(0);
+  });
+  it('keeps a label on a short edge when separating a pinned sibling', () => {
+    const source = fs.readFileSync('examples/checkout.draft', 'utf8');
+    const doc = projectScene(
+      checkSource(`${source}\npin payments x=0 y=0\nrouting clearance=30\n`),
+    );
+    const { vg, rects } = visibleRects(doc);
+    const route = computeRoutes(doc, vg, rects, { previous: [] }).routes.find(
+      r => r.id === 'charge',
+    )!;
+    expect(route.label).toBeTruthy();
+    expect(distance(route.label!, route.points)).toBe(0);
+  });
+  it('keeps a label on its arrow when only the middle of the gap fits', () => {
+    const points = [
+      { x: 100, y: 40 },
+      { x: 149, y: 40 },
+    ];
+    const boxes = [
+      { x: 0, y: 0, w: 100, h: 80 },
+      { x: 149, y: 0, w: 100, h: 80 },
+    ];
+    const label = placeEdgeLabel('AI', points, boxes);
+    expect(distance(label, points)).toBe(0);
+    expect(boxes.some(box => overlaps(rectOf(label), box, 4))).toBe(false);
+
+    // The second crossing misses the glyphs, but the halo would erase their left edge.
+    for (const [name, x] of [
+      ['AI', 124.5],
+      ['Pass', 112],
+    ] as const) {
+      const crossing = [
+        { x, y: 0 },
+        { x, y: 80 },
+      ];
+      const clear = placeEdgeLabel(name, points, boxes, [], undefined, { routes: [crossing] });
+      // Include the 4px half-width of the painted halo around the crossing line.
+      const ink = {
+        x: clear.x - clear.w / 2 + 8,
+        y: clear.y - clear.h / 2,
+        w: clear.w - 16,
+        h: clear.h,
+      };
+      expect(overlaps(ink, { x: x - 4, y: 0, w: 8, h: 80 })).toBe(false);
+    }
+  });
+
   it.each([12, 32])('keeps a label clear of objects across a %ipx gap', gap => {
     const label = 'makes this connection clear',
       bounds = edgeLabelSize(label),
@@ -178,3 +248,61 @@ describe('room for a label at a bend', () => {
     expect(roomForLabel(z, 140, 21, boxes, [])).toEqual(z);
   });
 });
+
+/** Issue reproductions, drawn as the static scene draws them. */
+const issueScene = (slug: string) => {
+  const source = fs.readFileSync(`docs/intent/diagram-quality/issues/${slug}/v0.draft`, 'utf8'),
+    doc = projectScene(checkSource(source)),
+    { vg, rects } = visibleRects(doc);
+  return buildStaticScene(doc, computeRoutes(doc, vg, rects, {}).result);
+};
+
+describe('edge labels in a crowded drawing', () => {
+  it('keeps every other line out of a label in a bundle of parallel routes (#587)', () => {
+    const { routes } = issueScene('i587-label-hides-routes');
+    for (const route of routes) {
+      if (!route.label) continue;
+      const text = { ...rectOf(route.label), y: route.label.y - route.label.h / 2 + 3 };
+      text.h -= 6;
+      for (const other of routes) {
+        if (other === route) continue;
+        const hit = other.points.slice(1).some((b, i) => {
+          const a = other.points[i];
+          return (
+            Math.max(a.x, b.x) > text.x &&
+            Math.min(a.x, b.x) < text.x + text.w &&
+            Math.max(a.y, b.y) > text.y &&
+            Math.min(a.y, b.y) < text.y + text.h
+          );
+        });
+        expect(hit, `${other.id} through ${route.id}'s label`).toBe(false);
+      }
+    }
+  });
+});
+
+it.each(['right', 'left', 'top', 'bottom'] as const)(
+  'leaves the %s arrowhead visible in a tight gap',
+  side => {
+    const doc = projectScene(checkSource('node a "A"\nnode b "B"\nedge go a -> b "Go"'));
+    const flat = side === 'right' || side === 'left';
+    const forward = side === 'right' || side === 'bottom';
+    const axis = flat ? 'x' : 'y';
+    const size = flat ? 'w' : 'h';
+    Object.assign(doc.layout.nodes.a, { x: 0, y: 0, w: 80, h: 50 });
+    Object.assign(doc.layout.nodes.b, {
+      x: 0,
+      y: 0,
+      w: 80,
+      h: 50,
+      [axis]: (forward ? 1 : -1) * ((flat ? 80 : 50) + (flat ? 50 : 32)),
+    });
+    doc.layout.edges.go = { [flat ? 'labelDx' : 'labelDy']: (forward ? 1 : -1) * (flat ? 8 : 0) };
+    const { vg, rects } = visibleRects(doc);
+    const route = computeRoutes(doc, vg, rects).routes[0],
+      tip = route.points.at(-1)!;
+    expect(
+      Math.abs(tip[axis] - route.label![axis]) - route.label![size] / 2,
+    ).toBeGreaterThanOrEqual(ARROW_REACH);
+  },
+);

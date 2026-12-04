@@ -1,8 +1,8 @@
 {
   "name": "@draftably/solid",
-  "version": "0.6.0",
+  "version": "0.14.0",
   "description": "Solid components for Draftably diagrams.",
-  "license": "MIT",
+  "license": "FSL-1.1-MIT",
   "type": "module",
   "files": [
     "dist",

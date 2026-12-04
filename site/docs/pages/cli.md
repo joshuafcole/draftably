@@ -184,9 +184,9 @@ draftably migrate docs/                 # print what would change
 draftably migrate 'docs/**/*.md' --write
 ```
 
-Rewrites `mermaid` code fences in Markdown files as `draft` fences. Only flowcharts (`flowchart`,
-`graph`) and sequence diagrams (`sequenceDiagram`) convert. Pie, gantt, class and other Mermaid
-charts stay as they are. A folder adds its `.md`, `.mdx` and `.markdown` files, and skips
+Rewrites `mermaid` code fences in Markdown files as `draft` fences. Flowcharts (`flowchart`,
+`graph`), sequence diagrams (`sequenceDiagram`), gantt charts (`gantt`) and timelines whose
+periods are dates (`timeline`) convert. Pie, class and other Mermaid charts stay as they are. A folder adds its `.md`, `.mdx` and `.markdown` files, and skips
 `node_modules`. Quote a glob so the shell does not expand it.
 
 Without `--write`, nothing changes. It prints each file's fences, what happens to each one, and
@@ -211,6 +211,19 @@ draftably extract architecture.png --write architecture.draft
 Prints the `.draft` source embedded in a PNG, SVG or PDF export, or saves it with `--write`. Exits 1
 when the file has no source. For a PDF with several diagrams, name one:
 `draftably extract diagrams.pdf#architecture.draft`.
+
+## url
+
+```sh
+draftably url architecture.draft
+draftably url architecture.draft --png
+```
+
+Prints an image URL on the hosted render service, `https://draftably.dev/api`, that draws the file.
+The URL holds the source, so it works in Markdown, an `<img>` tag or an agent's reply with no upload
+and no key. Anyone who loads the image sends the source to Draftably's server, which draws it and
+keeps the image in a cache; see [Hosted render URLs](#hosted-render-urls). `--png` asks for a PNG instead of an SVG. `--base <url>` points the URL at another
+server, such as `pnpm service:dev` on your machine.
 
 ## docs
 

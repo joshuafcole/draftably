@@ -1,8 +1,8 @@
 {
   "name": "@draftably/mermaid",
-  "version": "0.3.0",
+  "version": "0.6.3",
   "description": "A drop-in for the mermaid package that draws diagrams with Draftably.",
-  "license": "MIT",
+  "license": "FSL-1.1-MIT",
   "type": "module",
   "files": [
     "dist",

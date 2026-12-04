@@ -36,6 +36,8 @@ You can also install straight from the repository:
 npx skills add byronwall/draftably
 ```
 
+[skills.sh](https://skills.sh/byronwall/draftably/draftably) lists the skill.
+
 `npx draftably skill print` prints the skill so you can read it first.
 
 ## Update it

@@ -1,21 +1,17 @@
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import type { Diagnostic } from '@draftably/runtime';
+import { afterFrontmatter } from '../../../src/import/mermaid-frontmatter';
 
 /**
  * Mermaid fences that Draftably draws natively. Mermaid's parser needs a DOM, so it runs with
  * jsdom in one worker thread per process. The parser picks the family; this only skips the worker
  * for fences that are plainly another family.
  */
-const CANDIDATE = /^(?:flowchart|graph|sequenceDiagram)\b/;
+const CANDIDATE = /^(?:flowchart|graph|sequenceDiagram|gantt|timeline)\b/;
 
 export function isMermaidCandidate(text: string): boolean {
-  const lines = text.replace(/^\uFEFF/, '').split('\n');
-  let i = 0;
-  if (lines[0]?.trim() === '---') {
-    i = lines.findIndex((line, n) => n > 0 && line.trim() === '---') + 1;
-    if (i === 0) return false;
-  }
-  for (; i < lines.length; i++) {
+  const lines = afterFrontmatter(text).split('\n');
+  for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line || line.startsWith('%%')) continue;
     return CANDIDATE.test(line);
@@ -28,6 +24,8 @@ interface Reply {
   source?: string;
   alt?: string;
   messages: string[];
+  /** What a successful conversion left out or changed, such as a dependency it could not draw. */
+  warnings?: string[];
 }
 
 let worker: Worker | undefined;
@@ -82,7 +80,13 @@ export async function convertMermaid(
     source: reply.source ?? null,
     alt: reply.alt,
     diagnostics: reply.source
-      ? []
+      ? (reply.warnings ?? []).map(message => ({
+          code: 'DRAFT_MERMAID_CHANGED',
+          severity: 'warning' as const,
+          message: `Converted this Mermaid fence with a change: ${message}`,
+          location,
+          itemIds: [],
+        }))
       : [
           {
             code: 'DRAFT_MERMAID',
@@ -120,14 +124,27 @@ async function runWorker(): Promise<void> {
       const parsed = await parse(text);
       const snapshot = parsed.ok ? parsed.snapshot : undefined;
       // Mermaid draws no heading unless the source has a title, so only alt text names the family.
-      const title = snapshot?.family === 'sequence' ? (snapshot.title ?? '') : '';
-      const alt = title || (snapshot?.family === 'sequence' ? 'Sequence diagram' : 'Flowchart');
+      const family = snapshot?.family;
+      const title =
+        family === 'sequence' || family === 'gantt' || family === 'timeline'
+          ? (snapshot!.title ?? '')
+          : '';
+      const alt =
+        title ||
+        (family === 'sequence'
+          ? 'Sequence diagram'
+          : family === 'gantt'
+            ? 'Gantt chart'
+            : family === 'timeline'
+              ? 'Timeline'
+              : 'Flowchart');
       const result = importMermaidFlow(parsed, plain, title);
       reply = {
         id,
         source: result.nativeSource,
         alt,
         messages: result.diagnostics.filter(d => d.severity === 'error').map(d => d.message),
+        warnings: result.diagnostics.filter(d => d.severity === 'warning').map(d => d.message),
       };
     } catch (error) {
       reply = { id, messages: [error instanceof Error ? error.message : String(error)] };

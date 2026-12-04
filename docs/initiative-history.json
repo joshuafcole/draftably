@@ -212,5 +212,31 @@
       "The title stays one line, so a long title still sets the frame width.",
       "Below the cut line and not built: removing note from the language, and an editor control to pick a diff style."
     ]
+  },
+  {
+    "title": "Hosted render service",
+    "slug": "render-service",
+    "outcome": "completed",
+    "retired_at": "2026-11-30",
+    "summary": "The plan (PR 645) and its slices shipped: GET SVG (PR 648), GET PNG (PR 649), Mermaid (PR 658), accounts, credits and REST (PR 659), MCP (PR 660), Stripe (PR 661) and the later OAuth slice (PR 676), all merged on 2026-11-25 and 2026-11-26. Changed from the plan: email-link sign-in replaced GitHub, the API moved under draftably.dev/api (PR 705), the PNG cap is 8 M pixels, images are cached for a day, and short links and stored MCP calls were added. Reconciled against origin/main bb29e2b8 with no local code changes; source and workflow inspection, not a check of the live service. The planning files are at bb29e2b8.",
+    "reason": "Byron approved retirement on 2026-11-30 (planning TASK-0080, W7) after every slice had merged.",
+    "documentation": [
+      "docs/SERVICE.md",
+      "docs/ARCHITECTURE.md",
+      "docs/CHECKS.md",
+      "packages/service/docs/observability.md",
+      "site/docs/pages/hosted-render-urls.md",
+      "site/docs/pages/rest-api.md",
+      "site/docs/pages/mcp.md"
+    ],
+    "revision": "bb29e2b8",
+    "follow_ups": [
+      "Paid credits are built but off: Stripe secrets are not set, pack prices are placeholders, and no Stripe test-mode purchase is recorded (the proof signs its own webhook events).",
+      "Test the MCP OAuth connector in ChatGPT Developer mode.",
+      "deploy-api.yml starts only on packages/, pnpm-lock.yaml or itself, but the Worker also bundles src/ and the skill file.",
+      "site/docs/pages/rest-api.md gives svg as the default format (the code uses png) and ERR_SOURCE for a body over 256 KB (the code answers ERR_TOO_LARGE, 413).",
+      "site/docs/pages/mcp.md omits share_diagram and OAuth sign-in.",
+      "Nothing deletes old mcp_calls rows, which hold diagram sources."
+    ]
   }
 ]

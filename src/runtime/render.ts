@@ -4,12 +4,15 @@ import { runtimeVersion, fontMetricsVersion } from './version';
 import { forScheme, resolveAppearance } from '../model/appearance';
 import { mergeSchemes } from './schemes';
 import { compile, type Scene } from '../dsl/compile';
+import { checkNotes } from '../dsl/conflicts';
 import { projectScene } from '../dsl/project';
 import { DslError, parseModel, type Model } from '../dsl/syntax';
 import { withState } from '../model/status';
 import type { Rect } from '../model/types';
 import { placedItems, type DrawnRoute, type Geometry } from './geometry';
+import { ROUTE_ENDS, routeWork, type RouteEnd } from '../model/routes';
 import type {
+  CompileLimits,
   Diagnostic,
   RenderFailure,
   RenderLimits,
@@ -19,13 +22,24 @@ import type {
   ValidationResult,
 } from './types';
 
-const NATIVE: RenderLimits = {
+const NATIVE: Required<RenderLimits> = {
   maxSourceChars: 300_000,
   maxSourceBytes: 1_000_000,
   maxObjects: 500,
   maxEdges: 1_200,
   maxDepth: 12,
+  maxRouteWork: Number.MAX_SAFE_INTEGER,
   maxOutputBytes: 8_000_000,
+};
+/** The routing work limit to apply: none at the native default, so routing is as the CLI's. */
+const routeWorkOf = (limits: Required<CompileLimits>) =>
+  limits.maxRouteWork < NATIVE.maxRouteWork ? limits.maxRouteWork : undefined;
+/** The warning a drawing gets when its routing ran out of work, by how it ended. */
+const UNFINISHED = {
+  rough:
+    'Routing or label placement ran out of its work limit: lines may cross more, and labels sit less clear, than `draftably render` draws them.',
+  stopped:
+    'Routing stopped at its work limit: some lines run straight through boxes or groups, and labels ignore the lines. `draftably render` draws this file in full.',
 };
 const encoder = new TextEncoder();
 const xmlChar = (n: number) =>
@@ -59,7 +73,10 @@ function hasInvalidText(value: unknown, seen = new Set<object>()): boolean {
     : Object.values(value).some(v => hasInvalidText(v, seen));
 }
 
-function limitsOf(input: Partial<RenderLimits> | undefined, compileOnly = false): RenderLimits {
+function limitsOf(
+  input: Partial<RenderLimits> | undefined,
+  compileOnly = false,
+): Required<RenderLimits> {
   if (input !== undefined && (!input || typeof input !== 'object' || Array.isArray(input)))
     throw new TypeError('limits must be an object.');
   const allowed = compileOnly
@@ -335,6 +352,7 @@ export async function renderWithScene(
       fontCss = (await import('../lib/font-data')).fontFaceCss(
         resolveAppearance(doc.appearance),
         doc.graph.nodes.some(n => n.code),
+        !!doc.layout.timelines?.length,
       );
   } catch {
     return {
@@ -348,7 +366,8 @@ export async function renderWithScene(
     return {
       result: fail('aborted', diagnostic('DRAFT_ABORTED', 'Rendering was aborted.', sourceId)),
     };
-  let svg: string;
+  let svg = '',
+    end: RouteEnd;
   let drawn: { rects: Map<string, Rect>; routes: DrawnRoute[] } | undefined;
   try {
     // Both drawings embed the same fonts. They go in once, after the merge, so neither the second
@@ -368,12 +387,18 @@ export async function renderWithScene(
         metadata,
         maxOutputBytes: limits.maxOutputBytes,
       });
-    svg = write(doc);
+    // Every routing is held to the work limit; `write` does not await.
+    const work = routeWorkOf(limits);
+    ({ end } = routeWork(work, () => (svg = write(doc)), true));
     if (both) {
       // Should the drawings ever differ in more than color, the page gets the light one.
-      // The dark drawing reuses the light one's routes: colors never move a line.
-      const routes = (drawn as { routes: Route[] } | undefined)?.routes;
-      svg = mergeSchemes(svg, write({ ...doc, appearance: darkLook }, routes)) ?? svg;
+      // The dark drawing reuses the light one's routes: colors never move a line. A Compare
+      // routes its panels again: from the same allowance it routes them the same, and the
+      // route cache returns them.
+      const routes = (drawn as { routes: Route[] } | undefined)?.routes,
+        dark = routeWork(work, () => write({ ...doc, appearance: darkLook }, routes), true);
+      if (ROUTE_ENDS.indexOf(dark.end) > ROUTE_ENDS.indexOf(end)) end = dark.end;
+      svg = mergeSchemes(svg, dark.value) ?? svg;
       const at = svg.indexOf(fonts);
       svg = svg.slice(0, at) + fontCss + svg.slice(at + fonts.length);
       if (new TextEncoder().encode(svg).length > limits.maxOutputBytes)
@@ -469,7 +494,26 @@ export async function renderWithScene(
       result: fail('aborted', diagnostic('DRAFT_ABORTED', 'Rendering was aborted.', sourceId)),
       scene,
     };
-  return { result: { ok: true, value, diagnostics: [...diagnostics, ...linkDiagnostics] }, scene };
+  const routing =
+    end === 'full'
+      ? []
+      : [
+          {
+            ...diagnostic(
+              'DRAFT_ROUTE_UNFINISHED',
+              UNFINISHED[end],
+              sourceId,
+              undefined,
+              undefined,
+              end,
+            ),
+            severity: 'warning' as const,
+          },
+        ];
+  return {
+    result: { ok: true, value, diagnostics: [...diagnostics, ...linkDiagnostics, ...routing] },
+    scene,
+  };
 }
 
 export async function renderSvg(source: string, options?: RenderOptions): Promise<RenderResult> {
@@ -524,6 +568,8 @@ export async function validate(
         ),
       );
     const errors = scene.diagnostics.filter(d => d.level === 'error');
+    // A source with errors gets only its errors: the drawing checks route it, which can cost
+    // seconds that rendering never spends (it stops at the first error).
     if (errors.length)
       return {
         ok: false,
@@ -532,17 +578,22 @@ export async function validate(
           diagnostic('DRAFT_COMPILE', d.message, sourceId, d.line, undefined, d.code, d.ids),
         ),
       };
-    return {
-      ok: true,
-      diagnostics: scene.diagnostics.map(d => ({
-        code: 'DRAFT_COMPILE',
-        severity: d.level,
-        message: d.message,
-        ...(d.line ? { location: { ...(sourceId ? { sourceId } : {}), line: d.line } } : {}),
-        itemIds: [...d.ids],
-        nativeCode: d.code,
-      })),
-    };
+    // With layoutChecks, the notes `draftably check` gives, so the service's check matches the
+    // CLI's. A drawing conflict can itself be an error.
+    const notes = options.layoutChecks
+      ? checkNotes(scene, [], routeWorkOf(limits))
+      : scene.diagnostics;
+    const diagnostics = notes.map(d => ({
+      code: 'DRAFT_COMPILE',
+      severity: d.level,
+      message: d.message,
+      ...(d.line ? { location: { ...(sourceId ? { sourceId } : {}), line: d.line } } : {}),
+      itemIds: [...d.ids],
+      nativeCode: d.code,
+    }));
+    return notes.some(d => d.level === 'error')
+      ? { ok: false, reason: 'input', diagnostics }
+      : { ok: true, diagnostics };
   } catch (error) {
     const d = nativeDiagnostic(error, sourceId);
     return fail(

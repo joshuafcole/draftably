@@ -2,6 +2,8 @@
  * draftably command line: check, format and inspect `.draft` files, or edit them in the viewer.
  * Built with `vite build --ssr` so it shares the editor's model code; run it with `pnpm draftably`.
  */
+import { directionNotes } from './direction-note';
+import { penaltyNotes } from './penalty-note';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isMainThread, workerData } from 'node:worker_threads';
@@ -9,7 +11,7 @@ import { compile, type Diagnostic } from '../dsl/compile';
 import { compareDetailed } from '../dsl/compare';
 import { checkScene } from '../dsl/check';
 import type { DrawingScore } from '../dsl/score';
-import { hintMoves, sceneConflicts } from '../dsl/conflicts';
+import { checkNotes, hintMoves } from '../dsl/conflicts';
 import { listedStates, statusLabel, usedStatuses, withState } from '../model/status';
 import type { Diagram } from '../model/types';
 import { canonicalGeometry, projectScene } from '../dsl/project';
@@ -24,6 +26,7 @@ import { cliVersion, staleSkills } from './skill';
 import { svgSize } from './png';
 import { linkNotes, svgHref } from './links';
 import { updateNotice } from './update';
+import { printIcons, useInstalledIconSets } from './icon-sets';
 
 const USAGE = `Usage: draftably <command> <file.draft> [options]
 
@@ -35,8 +38,8 @@ Commands:
                             Convert a text diagram to a new .draft file, or print native source.
                             Warnings require --accept-lossy. The input stays unchanged.
   migrate <file|folder|glob>…
-       [--write]            Rewrite \`\`\`mermaid fences that hold a flowchart or sequence diagram
-       [--accept-lossy]     in Markdown files as \`\`\`draft fences. Other Mermaid charts stay. Prints
+       [--write]            Rewrite \`\`\`mermaid fences that hold a flowchart, sequence, gantt or
+       [--accept-lossy]     timeline in Markdown files as \`\`\`draft fences. Other Mermaid charts stay. Prints
                             each file's fences and the importer's warnings without changing
                             anything; --write rewrites the files. A fence with warnings stays
                             Mermaid unless --accept-lossy. A folder searches its .md and .mdx files.
@@ -68,9 +71,12 @@ Commands:
                             Save the drawing as a PNG. --max-width lowers the scale so the
                             image is at most that many pixels wide.
                             PNG and SVG output embed the source; --no-source leaves it out.
+                            A PNG also draws the source as a faint strip of pixels below the
+                            drawing, read back after a site strips the metadata (if it does
+                            not resize the image); --no-source-strip leaves the strip out.
   inspect <file> --clipboard [--scale 2]
                             Put the drawing on the macOS clipboard: a PNG with its source, and
-                            the SVG as text.
+                            the SVG as text. --no-source-strip as for --png.
   pdf <file|folder>… -o <out.pdf>
                             Save the diagrams as one vector PDF, one per page, each with its
        [--order <how>]      heading and key. --order: given (default;
@@ -111,6 +117,9 @@ Commands:
                             state mentions; a group's members move to its container.
   mv <file> <old> <new>     Rename an id everywhere it is used.
                             set, rm and mv rewrite the file through the formatter, then check it.
+  url <file> [--png]        Print an image URL that draws the file on the hosted render
+       [--base <url>]       service: SVG, or PNG with --png. The URL holds the source.
+                            --base points it at another server, such as a local one.
   extract <image>           Print the .draft source embedded in a PNG, SVG or PDF export.
        [--write <file>]     Save it instead of printing it.
   open [file|folder]        Edit diagrams in the viewer; saves go back to the file.
@@ -125,6 +134,9 @@ Commands:
   docs [topic]              Print the language guide (DSL.md) for this version: its contents,
                             the sections whose heading matches topic (docs legend, docs
                             count), or all of it with docs all.
+  icons <word> [--limit N]  Print icon names for icon= that match word, best first: Lucide
+                            names (bare) and names from any installed @iconify-json/<set>
+                            package (prefix:name). N defaults to 30.
   skill install             Install the agent skill for writing .draft files into
        [--global]           ./.claude/skills/draftably, or ~/.claude/skills with --global.
        [--dir <folder>]     --dir picks another skills folder (e.g. .agents/skills);
@@ -180,12 +192,22 @@ async function read(file: string | undefined) {
     );
   }
   if (!isImageName(file)) return fs.readFileSync(path.resolve(file), 'utf8');
-  const source = await readImageSource(fs.readFileSync(path.resolve(file)));
+  const bytes = fs.readFileSync(path.resolve(file));
+  // A host that drops PNG metadata keeps the pixels: read the strip below the drawing.
+  const source = (await readImageSource(bytes)) ?? (await readStripSource(bytes));
   if (source === null)
     throw Error(
-      `${file} has no embedded draftably source. It was exported with --no-source, by another tool, or recompressed by a host.`,
+      `${file} has no embedded draftably source. It was exported with --no-source, by another tool, or resized or recompressed by a host.`,
     );
   return source;
+}
+
+/** The source in a PNG's pixel strip, or null when it has none or is not a PNG this reads. */
+async function readStripSource(bytes: Uint8Array) {
+  const { readPngPixels } = await import('./png-pixels');
+  const { decodeStrip } = await import('../model/strip');
+  const pixels = readPngPixels(bytes);
+  return pixels ? (await decodeStrip(pixels)).source : null;
 }
 
 class UsageError extends Error {}
@@ -278,7 +300,7 @@ async function maybePng(svg: () => string | Promise<string>, args: string[], sou
   const drawing = await svg();
   if (maxWidth !== undefined) scale = Math.min(scale, Number(maxWidth) / svgSize(drawing).w);
   const { writePng } = await import('./png');
-  const { w, h } = await writePng(drawing, out, scale, source);
+  const { w, h } = await writePng(drawing, out, scale, source, !args.includes('--no-source-strip'));
   console.log(`Wrote ${out} (${w}×${h}).`);
   return true;
 }
@@ -309,12 +331,19 @@ async function checkFile(
     diagnostics,
     metrics: measured,
     score,
+    drawing,
   } = checkScene(scene, {
     metrics: !!metrics,
     fit: metrics?.fit,
     score: !!metrics?.scores,
     notes: linkNotes(scene, file),
   });
+  // Notes that redraw the source another way; both are info, so they change no count or score.
+  if (drawing)
+    diagnostics.push(
+      ...(await directionNotes(source, drawing)),
+      ...(await penaltyNotes(source, drawing)),
+    );
   const errors = diagnostics.filter(d => d.level === 'error'),
     warnings = diagnostics.filter(d => d.level === 'warning');
   for (const d of diagnostics) if (!quiet || d.level !== 'info') console.log(tag + describe(d));
@@ -343,6 +372,10 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
   const flag = (name: string) => rest.includes(name);
+  // Icon sets installed in the working folder, or beside the file the command names.
+  useInstalledIconSets(
+    file && !file.startsWith('-') ? [process.cwd(), path.dirname(path.resolve(file))] : undefined,
+  );
   /**
    * The source to embed in an exported image, unless `--no-source` is given, with each `src=`
    * code node's file inlined so the image opens again on its own.
@@ -506,7 +539,13 @@ export async function main(argv: string[]): Promise<number> {
           if (!(scale > 0 && scale <= 8)) throw new UsageError('--scale must be from 0 to 8.');
           const { copyToClipboard } = await import('./png');
           const svg = renderSvg(doc, opts),
-            { w, h } = await copyToClipboard(svg, withSource(svg, source), scale, embed(source));
+            { w, h } = await copyToClipboard(
+              svg,
+              withSource(svg, source),
+              scale,
+              embed(source),
+              !flag('--no-source-strip'),
+            );
           console.log(`Copied the drawing as a PNG (${w}×${h}) and SVG text.`);
           return 0;
         }
@@ -582,7 +621,7 @@ export async function main(argv: string[]): Promise<number> {
           console.log(done.changes.length ? `Applied ${done.id}:\n${done.text}` : done.text);
           if (!done.changes.length) return 0;
           const scene = await compile(fs.readFileSync(path.resolve(file!), 'utf8'));
-          const notes = [...scene.diagnostics, ...sceneConflicts(scene)];
+          const notes = checkNotes(scene);
           for (const d of notes)
             if (!flag('--quiet') || d.level !== 'info') console.log(describe(d));
           const errors = notes.filter(d => d.level === 'error').length,
@@ -673,6 +712,18 @@ export async function main(argv: string[]): Promise<number> {
         console.log(`Wrote ${out} (${n(pages, 'page')}, ${n(inputs.length, 'diagram')}).`);
         return 0;
       }
+      case 'url': {
+        const { imageUrl, SERVICE_URL } = await import('../lib/render-url');
+        const source = await read(file);
+        console.log(
+          await imageUrl(
+            source,
+            flag('--png') ? 'png' : 'svg',
+            option(rest, '--base') ?? SERVICE_URL,
+          ),
+        );
+        return 0;
+      }
       case 'extract': {
         if (!file || !(isImageName(file) || /\.pdf(#|$)/i.test(file)))
           throw new UsageError('extract needs a .png, .svg or .pdf file.');
@@ -752,6 +803,15 @@ export async function main(argv: string[]): Promise<number> {
           launch: !args.includes('--no-open'),
         });
         return -1;
+      }
+      case 'icons': {
+        if (!file || file.startsWith('--'))
+          throw new UsageError('icons needs a word: icons database.');
+        const at = rest.indexOf('--limit'),
+          limit = at >= 0 ? Number(rest[at + 1]) : 30;
+        if (!Number.isInteger(limit) || limit < 1)
+          throw new UsageError('--limit needs a whole number above 0.');
+        return await printIcons(file, limit);
       }
       case 'docs': {
         const { docs } = await import('./docs');

@@ -1,7 +1,7 @@
 /**
  * Writes a static HTML page for each site route into dist-site/, after `vite build`. Link
  * previews and search crawlers do not run the app, so each page carries its own title,
- * description and social card in plain HTML. It also lets GitHub Pages serve deep links with a
+ * description and social card in plain HTML. It also lets the site host serve deep links with a
  * 200 instead of the 404.html fallback. Run by `pnpm site:build`.
  */
 import fs from 'node:fs';
@@ -28,7 +28,25 @@ const SITE: Meta[] = [
     path: '',
     title: 'draftably: diagrams from plain text',
     description:
-      'A text language and CLI for diagrams. Write plain .draft source; draftably lays out the boxes and routes the lines. Drag a box to keep the move.',
+      'A text language and CLI for diagrams, plus a hosted render API and MCP server. Write plain .draft source; draftably lays out the boxes and routes the lines.',
+  },
+  {
+    path: 'terms',
+    title: 'Terms of use · draftably',
+    description:
+      'The terms for the Draftably render service at draftably.dev/api: accounts, keys, credits and fair use.',
+  },
+  {
+    path: 'privacy',
+    title: 'Privacy · draftably',
+    description:
+      'What Draftably collects, why, and who else handles it. The editor, CLI and packages send nothing.',
+  },
+  {
+    path: 'pricing',
+    title: 'Pricing · draftably',
+    description:
+      'Image URLs are free with no key. An account gets 1,000 credits a month for the REST API and MCP server; credit packs go on sale soon. The CLI and editor stay free.',
   },
   {
     path: 'play',

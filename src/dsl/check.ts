@@ -4,9 +4,9 @@
  * `inspect --json --metrics` print this, and a host that compiles a source itself gets the same
  * findings from it.
  */
-import { drawScene, qualityNotes, type Metrics } from '../cli/variants';
+import { drawScene, qualityNotes, type Drawn, type Metrics } from '../cli/variants';
 import type { Diagnostic, Scene } from './compile';
-import { sceneConflicts } from './conflicts';
+import { checkNotes } from './conflicts';
 import { frameSprawlNotes } from './frame-sprawl';
 import { labelRunNotes } from './label-runs';
 import { portFaceNotes } from './port-faces';
@@ -32,6 +32,8 @@ export interface CheckResult {
   metrics?: Omit<Metrics, 'moved'>;
   /** The findings weighed for ranking. Set with `score`, when the drawing was measured. */
   score?: DrawingScore;
+  /** The drawing that was measured, for notes that redraw the source (the CLI's). */
+  drawing?: Drawn;
 }
 
 /**
@@ -53,7 +55,7 @@ export function drawingNotes(d: Drawing): Diagnostic[] {
  * does, so `metrics` is unset for a scene with errors.
  */
 export function checkScene(scene: Scene, options: CheckOptions = {}): CheckResult {
-  const diagnostics = [...scene.diagnostics, ...(options.notes ?? []), ...sceneConflicts(scene)];
+  const diagnostics = checkNotes(scene, options.notes);
   const measure = options.metrics || options.score;
   if (!measure || diagnostics.some(d => d.level === 'error')) return { diagnostics };
   const drawn = drawScene(scene);
@@ -62,5 +64,6 @@ export function checkScene(scene: Scene, options: CheckOptions = {}): CheckResul
     diagnostics,
     metrics: { ...drawn.metrics, warnings: diagnostics.filter(d => d.level === 'warning').length },
     ...(options.score ? { score: drawingScore(diagnostics, drawn) } : {}),
+    drawing: drawn,
   };
 }

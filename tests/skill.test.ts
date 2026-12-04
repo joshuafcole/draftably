@@ -23,6 +23,16 @@ describe('agent skill', () => {
     expect(skill).toMatch(/^---\nname: draftably\ndescription: .+\n---\n/);
   });
 
+  // `npx skills add` also reads `.agents/skills`, and an install copies only the skill's folder.
+  it('is the only skill a user gets, and works outside the repository', () => {
+    const dev = path.join(__dirname, '../.agents/skills');
+    for (const name of fs.readdirSync(dev))
+      expect(fs.readFileSync(path.join(dev, name, 'SKILL.md'), 'utf8'), name).toMatch(
+        /^---\n(?:(?!---).*\n)*?metadata:\n {2}internal: true\n/,
+      );
+    expect(skill).not.toMatch(/\]\(\.\.?\//);
+  });
+
   it('teaches source that compiles without errors', async () => {
     const examples = [...skill.matchAll(/```text\n([\s\S]*?)```/g)].map(m => m[1]);
     expect(examples.length).toBeGreaterThan(0);
@@ -48,7 +58,18 @@ describe('agent skill', () => {
     const used = [...skill.matchAll(/`(?:layout|routing)[^`]*`/g)].flatMap(m =>
       [...m[0].matchAll(/([a-z-]+)=/g)].map(s => s[1]),
     );
-    const common = ['engine', 'gap', 'direction', 'min-width', 'min-height', 'activations'];
+    const common = [
+      'engine',
+      'gap',
+      'direction',
+      'min-width',
+      'min-height',
+      'activations',
+      'columns',
+      'today',
+      'zoom',
+      'width',
+    ];
     expect(used.filter(s => !known.has(s) && !common.includes(s))).toEqual([]);
   });
 

@@ -8,7 +8,8 @@
  * into the source lines by index and character range, so later layers (token colors, diff line
  * bands, highlighted line ranges) attach to rows without changing the layout.
  */
-import { measureText, typeProfile, type TypeProfile } from './fonts';
+import { drawTable, readTable, type Table } from './code-table';
+import { measureText, truncateText, typeProfile, type TypeProfile } from './fonts';
 import type { ResolvedAppearance } from './appearance';
 import type { Spot, Status } from './status';
 
@@ -22,6 +23,13 @@ export interface CodeBlock {
   wrap: boolean;
   /** `numbers=on`: a line-number gutter. */
   numbers: boolean;
+  /** `table=on`: line 1 is a header, drawn muted with a rule under it, and the columns align. */
+  table?: boolean;
+  /**
+   * `labels=inside`: range labels sit in a column inside the box. By default they sit outside
+   * its right edge, each on a leader line from a dot just inside the edge.
+   */
+  labels?: 'inside';
   /** `start=`: the first line's number. */
   start: number;
   /** `max-width=`: the widest the box grows before lines wrap or clip. */
@@ -30,6 +38,17 @@ export interface CodeBlock {
   sourceLine: number;
   /** Named line ranges from `range` statements, in file order. */
   ranges?: CodeRange[];
+  /**
+   * The heredoc body as the file holds it, tabs and all: what the Editor's text box edits, and
+   * what an edit writes back. `lines` are drawn from it. Absent for `src=` code.
+   */
+  body?: string[];
+  /** `table=on`: the body read once as a table. The drawing and the Editor both use it. */
+  cells?: Table;
+  /** `tab=`, when it is not the default 4. */
+  tab?: number;
+  /** The file sets `wrap=`, so turning `table=` on or off keeps it. */
+  wrapSet?: boolean;
   /** `src=`: the body was read from this file, relative to the `.draft`. */
   src?: {
     path: string;
@@ -42,7 +61,8 @@ export interface CodeBlock {
 /**
  * A named run of body lines (`range sql.copy1 lines=3-6`): a tinted band behind them, a bar in
  * the left margin and an optional label. Its ID is `<node>.<name>`, which edges, notes and states
- * name like any object. A range never changes the node's size.
+ * name like any object. Labels add a lane to the node's layout box (`labelColumn`): outside the
+ * drawn box by default, inside it with `labels=inside`. A range without a label adds nothing.
  */
 export interface CodeRange {
   name: string;
@@ -70,12 +90,54 @@ export const CODE_ADVANCE = measureText('M', CODE_TYPE);
 export const CODE_PAD = { x: 12, y: 10 };
 /** The caption band above the code, when the node has a quoted label. */
 export const CAPTION_HEIGHT = 26;
+/**
+ * Opacity of the caption band's tint, the box's stroke color. One value for light and dark, so a
+ * file drawn for both schemes differs in color alone.
+ */
+export const CAPTION_TINT = 0.09;
+
+/** The caption band's tint: `w` wide, `h` tall, its top corners rounded to the box's `radius`. */
+export function captionBandPath(x: number, y: number, w: number, h: number, radius: number) {
+  const k = Math.min(radius, w / 2, h);
+  return `M${x} ${y + h}V${y + k}A${k} ${k} 0 0 1 ${x + k} ${y}H${x + w - k}A${k} ${k} 0 0 1 ${x + w} ${y + k}V${y + h}Z`;
+}
+
 /** Columns between the widest line number and the code. */
 const GUTTER_GAP = 2;
 /** A continuation row starts this many columns past its line's own indent. */
 const HANG = 2;
+/** Space between a table's header line and its first row. */
+const TABLE_GAP = 6;
 /** The narrowest box. */
 const MIN_WIDTH = 80;
+/** A range label's padding inside its tag, and the widest a tag grows before its text truncates. */
+export const TAG_PAD = 4;
+/** The narrowest tag: room for an ellipsis. */
+const MIN_TAG = 2 * TAG_PAD + 16;
+const TAG_MAX = 168;
+/** `labels=inside`: the label column's gap from the box's right edge, and from the code. */
+const TAG_INSET = 6;
+const TAG_GAP = 12;
+/** By default: the leader from the dot inside the right edge to a label outside it. */
+export const LEADER = 18;
+/** The dot's center, this far inside the box's right edge: on the border, clear of wrap marks. */
+export const LEADER_DOT = 0;
+
+/**
+ * The label column of a code node whose ranges have labels: the widest tag, capped at
+ * `TAG_MAX`. The code never enters this column, so a label covers no code whatever its text or
+ * the length of the line beside it. Undefined when no range has a label.
+ */
+function labelColumn(code: CodeBlock, look: ResolvedAppearance) {
+  const labels = (code.ranges ?? []).flatMap(r => (r.label ? [r.label] : []));
+  if (!labels.length) return undefined;
+  const widest = Math.max(...labels.map(l => measureText(l, look.annotation)));
+  return Math.ceil(Math.min(TAG_MAX, widest + 2 * TAG_PAD));
+}
+
+/** A range label's text, truncated to the tag width the layout gives it. */
+export const tagText = (label: string, layout: CodeLayout, look: ResolvedAppearance) =>
+  truncateText(label, layout.tags!.w - 2 * TAG_PAD, look.annotation);
 
 /** Expand tabs to `tab` columns, drop trailing spaces, drop blank lines at both ends, dedent. */
 export function codeLines(raw: string[], tab = CODE_TAB): string[] {
@@ -91,6 +153,24 @@ export function codeLines(raw: string[], tab = CODE_TAB): string[] {
     Infinity,
   );
   return Number.isFinite(indent) ? lines.map(l => l.slice(indent)) : lines;
+}
+
+/**
+ * The lines a code node draws from its heredoc body: tabs expanded, dedented, and with
+ * `table=on`, the table as `drawTable` lays it out.
+ */
+export const bodyLines = (raw: string[], table?: boolean, tab = CODE_TAB) =>
+  codeFromBody(raw, !!table, tab).lines;
+
+/**
+ * A code node's body and the lines it draws, from heredoc text: what the compiler reads from a
+ * file and what an Editor edit writes, so both give the same block.
+ */
+export function codeFromBody(raw: string[], table: boolean, tab = CODE_TAB) {
+  const lines = codeLines(raw, tab);
+  if (!table) return { body: raw, lines };
+  const cells = readTable(lines);
+  return { body: raw, cells, lines: drawTable(cells) };
 }
 
 /** One drawn row: all of a source line, or one piece of a long one. */
@@ -133,6 +213,19 @@ export interface CodeLayout {
   moreShown: boolean;
   /** Source lines that wrapped or were clipped. */
   long: number[];
+  /** `table=on`: y of the rule under the header line, from the box's top edge. */
+  rule?: number;
+  /** x where the rule ends: the table's last column, or the right padding when that is nearer. */
+  ruleEnd?: number;
+  /** Width of the drawn box. `w` adds the outside label lane, when there is one. */
+  frame: number;
+  /** Right edge of the code column, from the box's left edge: the wrap marks sit just past it. */
+  right: number;
+  /**
+   * The range label column, when a range has a label: its left edge and its width. `outside`:
+   * past the drawn box, each label on a leader.
+   */
+  tags?: { x: number; w: number; outside?: boolean };
 }
 
 const columns = (s: string) => s.length;
@@ -189,17 +282,50 @@ export function codeLayout(
     band = caption ? CAPTION_HEIGHT : 0,
     longest = Math.max(...lines.map(columns)),
     captionW = caption ? measureText(caption, look.annotation) + 2 * CODE_PAD.x : 0,
+    column = labelColumn(code, look),
+    inside = code.labels === 'inside',
+    // Inside, the label column takes the right padding's place: the code ends a gap before it.
+    // Outside, a lane right of the box holds the leaders and labels.
+    extra = column && inside ? column + TAG_INSET + TAG_GAP - CODE_PAD.x : 0,
+    narrowest = Math.ceil(2 * CODE_PAD.x + gutterW + extra + 8 * adv),
     natural = Math.ceil(
-      Math.max(MIN_WIDTH, captionW, 2 * CODE_PAD.x + gutterW + longest * adv + 0.01),
+      Math.max(MIN_WIDTH, captionW, 2 * CODE_PAD.x + gutterW + extra + longest * adv + 0.01),
     ),
-    w =
-      size.width ??
-      Math.min(natural, Math.max(code.maxWidth, Math.ceil(2 * CODE_PAD.x + gutterW + 8 * adv))),
+    // The layout box: the drawn box and the outside lane. A given width is the layout box's,
+    // so the lane counts in every layout, route and bounds. A narrow width gives up label width
+    // first, and never squeezes the drawn box below the narrowest one natural sizing gives, so
+    // laying a node out again at its own measured width changes nothing.
+    fitted = Math.min(natural, Math.max(code.maxWidth, narrowest)),
+    least = Math.min(natural, narrowest),
+    outTag =
+      column && !inside
+        ? size.width === undefined
+          ? column
+          : Math.max(Math.min(MIN_TAG, column), Math.min(column, size.width - LEADER - least))
+        : 0,
+    lane = outTag ? LEADER + outTag : 0,
+    frame =
+      size.width === undefined
+        ? fitted
+        : lane || (column && inside)
+          ? Math.max(least, size.width - lane)
+          : size.width,
+    w = frame + lane,
+    // A given width too narrow for both keeps half its code area for the code.
+    room = frame - 2 * CODE_PAD.x - gutterW,
+    tagW =
+      column &&
+      (inside
+        ? Math.max(Math.min(MIN_TAG, column), Math.min(column, room / 2 - TAG_INSET - TAG_GAP))
+        : outTag),
+    reserve = tagW && inside ? tagW + TAG_INSET + TAG_GAP - CODE_PAD.x : 0,
     // A small tolerance, so rounding a fitted width never costs the last column.
-    cols = Math.max(4, Math.floor((w - 2 * CODE_PAD.x - gutterW) / adv + 0.05));
+    cols = Math.max(4, Math.floor((room - reserve) / adv + 0.05));
   const rows: CodeRow[] = [],
     long: number[] = [],
-    top = band + CODE_PAD.y;
+    top = band + CODE_PAD.y,
+    // A table's header line gets a gap below it, and its rule sits in the middle of the gap.
+    gap = code.table && lines.length > 1 ? TABLE_GAP : 0;
   lines.forEach((text, line) => {
     const pieces = code.wrap
       ? wrapLine(text, cols)
@@ -211,19 +337,19 @@ export function codeLayout(
       rows.push({
         line,
         ...p,
-        y: top + rows.length * lh,
+        y: top + rows.length * lh + (line > 0 ? gap : 0),
         ...(i < pieces.length - 1 ? { wraps: true } : {}),
         ...(!code.wrap && p.to < text.length ? { clipped: true } : {}),
       }),
     );
   });
-  const auto = band + 2 * CODE_PAD.y + rows.length * lh;
+  const auto = band + 2 * CODE_PAD.y + rows.length * lh + gap;
   let more = 0,
     moreY = 0,
     moreShown = false;
   if (size.height !== undefined && auto > size.height + 0.5) {
     // Keep the rows that fit with one row to spare for "… N more lines".
-    const fit = Math.max(0, Math.floor((size.height - band - 2 * CODE_PAD.y) / lh) - 1);
+    const fit = Math.max(0, Math.floor((size.height - band - 2 * CODE_PAD.y - gap) / lh) - 1);
     let kept = rows.slice(0, fit);
     // Never end on part of a wrapped line: drop its earlier rows too.
     const cut = rows[fit];
@@ -232,10 +358,18 @@ export function codeLayout(
     more = lines.length - (kept.length ? kept[kept.length - 1].line + 1 : 0);
     rows.length = 0;
     rows.push(...kept);
-    moreY = top + kept.length * lh;
+    moreY = top + kept.length * lh + (kept.some(r => r.line > 0) ? gap : 0);
     moreShown = moreY + lh <= size.height + 0.5;
   }
+  const head = rows.filter(r => r.line === 0).pop(),
+    rule = gap && head ? head.y + lh + gap / 2 : undefined;
   return {
+    ...(rule !== undefined
+      ? {
+          rule,
+          ruleEnd: Math.min(frame - CODE_PAD.x - reserve, CODE_PAD.x + gutterW + longest * adv),
+        }
+      : {}),
     w,
     h: size.height ?? auto,
     left: CODE_PAD.x + gutterW,
@@ -248,6 +382,15 @@ export function codeLayout(
     moreY,
     moreShown,
     long,
+    frame,
+    right: frame - CODE_PAD.x - reserve,
+    ...(tagW
+      ? {
+          tags: inside
+            ? { x: frame - TAG_INSET - tagW, w: tagW }
+            : { x: frame + LEADER, w: tagW, outside: true },
+        }
+      : {}),
   };
 }
 

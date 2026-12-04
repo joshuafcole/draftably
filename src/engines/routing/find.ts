@@ -1,4 +1,4 @@
-import { conflicts, flatten, parallelConflicts, unflatten } from './conflicts.ts';
+import { conflicts, crossesItself, flatten, parallelConflicts, unflatten } from './conflicts.ts';
 import type { Context } from './context.ts';
 import { crossingFloor, doglegs, laneLines } from './doglegs.ts';
 import {
@@ -11,8 +11,10 @@ import {
   EPS,
   lengthOf,
   pathLength,
+  round,
   segments,
   SIDES,
+  vector,
 } from './geometry.ts';
 import { Queue } from './heap.ts';
 
@@ -56,15 +58,37 @@ interface Stubbed {
 // also a cost to weigh, not a wall (FEEL.md): a gated route that reads against the flow, or
 // takes the long way round from a side the file set, tries the crossing too, and takes it when
 // it scores better by more than `BAND_COST`.
+export function retryLane(
+  ctx: Context,
+  e: RouteEdge,
+  used: Route[],
+  route: Route,
+  old?: Prior,
+  wall: Obstacle[] = [],
+) {
+  if (!route.blocked || !e.autoLane || !e.cfg.waypoints?.length) return route;
+  // Let the line find its own approach to a blocked lane. Keep both ports and the
+  // inner waypoints that carry the line along its track.
+  const wp = e.cfg.waypoints;
+  for (const waypoints of [wp.slice(1, -1), wp.slice(1), wp.slice(0, -1)]) {
+    const free = find(ctx, { ...e, cfg: { ...e.cfg, waypoints } }, used, old, wall);
+    if (free.blocked) continue;
+    if (waypoints.length) free.retainedLane = true;
+    return free;
+  }
+  return route;
+}
+
 export function find(
   ctx: Context,
   e: RouteEdge,
   used: Route[],
   old?: Prior,
   wall: Obstacle[] = [],
+  seekClearance = false,
 ): Route {
   const { rects, titleBands, obsFor, scores, opened } = ctx;
-  const gated = findIn(ctx, e, used, old, false, wall);
+  const gated = findIn(ctx, e, used, old, false, wall, seekClearance);
   if (!titleBands || !obsFor(e, false).some(r => r.gates)) return gated;
   const a = rects.get(e.from)!,
     b = rects.get(e.to)!,
@@ -81,7 +105,7 @@ export function find(
       !gated.blocked &&
       (against(ctx, e, gated) || (pinned && gatedLength > DETOUR_SOFT * floor + 40));
   if (!long && !weigh) return gated;
-  const open = findIn(ctx, e, used, old, true, wall);
+  const open = findIn(ctx, e, used, old, true, wall, seekClearance);
   if (open.blocked) return gated;
   const shorter = long && gatedLength > DETOUR_RATIO * pathLength(open.points),
     better = weigh && scores.get(open)! + BAND_COST < scores.get(gated)!;
@@ -111,10 +135,11 @@ function findIn(
   old: Prior,
   open: boolean,
   wall: Obstacle[] = [],
+  seekClearance = false,
 ) {
   const flattened = flatten(used);
   try {
-    return findAmong(ctx, e, used, old, open, wall);
+    return findAmong(ctx, e, used, old, open, wall, false, seekClearance);
   } finally {
     if (flattened) unflatten(used);
   }
@@ -126,12 +151,33 @@ function findAmong(
   old: Prior,
   open: boolean,
   wall: Obstacle[] = [],
+  loose = false,
+  seekClearance = false,
 ): Route {
-  const { rects, s, near, rawOptions, obsFor, scores } = ctx;
+  const { rects, groups, s, near, rawOptions, obsFor, scores } = ctx;
   const a = rects.get(e.from)!,
     b = rects.get(e.to)!,
     cfg = e.cfg,
-    edgeObs = wall.length ? [...obsFor(e, open), ...wall] : obsFor(e, open);
+    all = wall.length ? [...obsFor(e, open), ...wall] : obsFor(e, open),
+    // `loose`: the groups that hold neither end stop being walls, only boxes block. A line still
+    // crosses a group's title band only upright, never along it.
+    edgeObs = loose
+      ? all.flatMap((r): Obstacle[] => {
+          const g = groups.get(r.id ?? '');
+          if (!g) return [r];
+          const lip = Math.max(s.clearance, s.standoff);
+          return [
+            {
+              id: g.id + ':header-band',
+              x: g.x - s.clearance,
+              w: g.w + 2 * s.clearance,
+              y: g.y - lip,
+              h: (g.titleHeight ?? 28) + s.clearance + lip,
+              across: true,
+            },
+          ];
+        })
+      : all;
   // `e.pin`: the repair pass's port order for a fan, a side and offset at either end.
   const pin = e.pin || {};
   // An end at a code range (`fromAt`, `toAt`) meets its node's left or right side.
@@ -221,7 +267,9 @@ function findAmong(
       if (floor < cutoff()) pool.push({ c, o, raw, floor, idx, k });
     });
   };
-  for (const pair of sidePairs(ctx, e, used, edgeObs, from, to, axis, old)) {
+  // Out of work, no side pair is tried: the line is drawn through what is in the way, below.
+  const pairsOf = ctx.work.left < 0 ? [] : sidePairs(ctx, e, used, edgeObs, from, to, axis, old);
+  for (const pair of pairsOf) {
     const { c } = pair;
     if (!pair.tight) candidates.push(c);
     if (!pair.paths) continue;
@@ -241,15 +289,26 @@ function findAmong(
   // Best first, so the best route is found early and the floor stops the rest. A side pair's
   // doglegs join the queue before any path whose floor is at or above the pair's `min`.
   pairs.sort((p, q) => p.min - q.min || p.idx - q.idx);
+  // Each side pair's doglegs and each path tried cost a step per four obstacles they are tested
+  // against: about what a search step costs. Out of work, the paths found so far are all there is.
+  const { work } = ctx;
   for (let next = 0; ;) {
+    if (work.left < 0) {
+      work.out = true;
+      break;
+    }
     const head = pool.items[0];
     if (next < pairs.length && (!head || pairs[next].min <= head.floor)) {
       if (pairs[next].min >= cutoff()) next = pairs.length;
-      else expand(pairs[next++]);
+      else {
+        work.left -= 1 + (pairs[next].o.length >> 2);
+        expand(pairs[next++]);
+      }
       continue;
     }
     if (!head || head.floor >= cutoff()) break;
     const p = pool.pop();
+    work.left -= 1 + (p.o.length >> 2);
     if (p.path) {
       remember(p.path, p.c, p.c.obs, genOf(p));
       continue;
@@ -264,14 +323,26 @@ function findAmong(
   for (const c of candidates) {
     if (best && c.lower > best.score) continue;
     if (searches++ >= (rawOptions.quick ? 1 : 3)) break;
+    // A clean route out of or into a far side still loops round the outside: a forward route
+    // with one bend more is found only by the search, so the search goes on.
     if (
       best &&
+      !(ctx.facingFans && ctx.far({ ...e, fromSide: best.fs, toSide: best.ts })) &&
       !conflicts(best.points, used).crossings &&
       !parallelConflicts(best.points, used, s.edgeGap).lanePairs &&
       !cfg.waypoints?.length &&
+      !seekClearance &&
       best.points.length <= 6
     )
       break;
+    // No grid search can reach a waypoint inside a solid obstacle.
+    if (
+      cfg.waypoints?.some(point => {
+        const grid = { x: round(point.x), y: round(point.y) };
+        return blocked(grid, grid, c.obs);
+      })
+    )
+      continue;
     const points = [c.as, ...(cfg.waypoints || []), c.bs],
       path: Point[] = [];
     let ok = true;
@@ -297,7 +368,7 @@ function findAmong(
       for (const m of rawOptions.window === false ? [null] : WINDOWS) {
         const win = m === null ? null : grow(span, m);
         // The standoff makes some searches wander; it gets a larger budget.
-        part = search(p, q, c.obs, used, s, near, near.length ? 64000 : 16000, win);
+        part = search(p, q, c.obs, used, s, near, near.length ? 64000 : 16000, win, ctx.work);
         if (part) break;
       }
       if (!part) {
@@ -308,12 +379,72 @@ function findAmong(
     }
     if (ok) remember(path, c);
   }
-  if (!best && rawOptions.quick && old) return findAmong(ctx, e, used, null, open, wall);
+  // A search on either side of a waypoint can return a path that reverses at the join.
+  // Try the four direct orthogonal approaches through the same waypoint.
+  if (!best && cfg.waypoints?.length === 1) {
+    const point = cfg.waypoints[0];
+    for (const c of candidates) {
+      for (const into of [
+        { x: c.as.x, y: point.y },
+        { x: point.x, y: c.as.y },
+      ])
+        for (const out of [
+          { x: c.bs.x, y: point.y },
+          { x: point.x, y: c.bs.y },
+        ]) {
+          const path = [c.as, into, point, out, c.bs];
+          if (
+            segments(path).every(([a, b]) => !blocked(a, b, c.obs)) &&
+            !crossesItself(compress([c.start, ...path, c.end]))
+          )
+            remember(path, c);
+        }
+    }
+  }
+  if (!best && rawOptions.quick && old)
+    return findAmong(ctx, e, used, null, open, wall, loose, seekClearance);
+  // Groups stacked edge to edge (rows of a lane layout) can leave no way round one that holds
+  // neither end: the line crosses it, square through its borders, rather than give up.
+  if (!best && !loose && ctx.facingFans && edgeObs.some(r => groups.has(r.id ?? '')))
+    return findAmong(ctx, e, used, old, open, wall, true, seekClearance);
   if (!best) {
-    const fs = from[0],
-      ts = to[0],
-      start = port(a, fs),
-      end = port(b, ts);
+    // No clear route: draw one anyway, through what is in the way. It still leaves and enters
+    // square to its sides, a stub out, and turns in the gap between them, never along a box.
+    const ca = center(a),
+      cb = center(b),
+      toward = (sides: Side[], p: Point, q: Point) =>
+        ctx.facingFans
+          ? sides.reduce((x, y) =>
+              vector[y].x * (q.x - p.x) + vector[y].y * (q.y - p.y) >
+              vector[x].x * (q.x - p.x) + vector[x].y * (q.y - p.y) + EPS
+                ? y
+                : x,
+            )
+          : sides[0],
+      fs = toward(from, ca, cb),
+      ts = toward(to, cb, ca),
+      // An end at a code range or row keeps its line on the range's side.
+      at = (v: number | undefined, x: Side) =>
+        typeof v === 'number' && LEVEL_SIDES.includes(x) ? v : 0,
+      start = port(a, fs, at(cfg.fromAt, fs)),
+      end = port(b, ts, at(cfg.toAt, ts)),
+      n = s.clearance + 3,
+      as = { x: start.x + vector[fs].x * n, y: start.y + vector[fs].y * n },
+      bs = { x: end.x + vector[ts].x * n, y: end.y + vector[ts].y * n },
+      upright = (x: Side) => x === 'top' || x === 'bottom',
+      bridge = !upright(fs)
+        ? upright(ts)
+          ? [{ x: bs.x, y: as.y }]
+          : [
+              { x: (as.x + bs.x) / 2, y: as.y },
+              { x: (as.x + bs.x) / 2, y: bs.y },
+            ]
+        : upright(ts)
+          ? [
+              { x: as.x, y: (as.y + bs.y) / 2 },
+              { x: bs.x, y: (as.y + bs.y) / 2 },
+            ]
+          : [{ x: as.x, y: bs.y }];
     return {
       id: e.id,
       from: e.from,
@@ -322,7 +453,11 @@ function findAmong(
       toSide: ts,
       fromOffset: 0,
       toOffset: 0,
-      points: compress([start, { x: end.x, y: start.y }, end]),
+      // A lane's waypoints can double back on a stand-in: it keeps the plain corner.
+      points:
+        ctx.facingFans && !cfg.waypoints?.length
+          ? compress([start, as, ...bridge, bs, end])
+          : compress([start, { x: end.x, y: start.y }, end]),
       blocked: true,
       reason: 'No clear route within the search budget and current side / waypoint constraints.',
     };

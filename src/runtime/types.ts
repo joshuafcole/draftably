@@ -23,6 +23,14 @@ export interface CompileLimits {
   maxObjects: number;
   maxEdges: number;
   maxDepth: number;
+  /**
+   * The most grid steps routing the lines may take, a count of work that stands for CPU time:
+   * the same input always draws the same. Past it, rendering still returns a drawing, with a
+   * `DRAFT_ROUTE_UNFINISHED` warning: some lines run straight through what is in the way. The
+   * drawing checks of `validate` keep only the checks that need no lines, with the same warning.
+   * No limit unless set.
+   */
+  maxRouteWork?: number;
 }
 
 export interface RenderLimits extends CompileLimits {
@@ -68,6 +76,12 @@ export interface ValidateOptions {
   sourceId?: string;
   signal?: AbortSignal;
   limits?: Partial<CompileLimits>;
+  /**
+   * Also give the drawing checks `draftably check` gives: overlaps, lines through boxes, links
+   * against the flow. They route the drawing as rendering does (and share its route cache), so
+   * they cost about one render, far more than compiling.
+   */
+  layoutChecks?: boolean;
 }
 
 export interface ItemSummary {

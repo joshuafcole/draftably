@@ -18,6 +18,44 @@ import {
 } from './import-core';
 import { MERMAID_VERSION, type ParseFlowResult, type FlowClass } from './mermaid-facade';
 import { mapMermaidSequence } from './mermaid-sequence';
+import { mapMermaidGantt, mapMermaidTimeline } from './mermaid-timeline';
+
+/** Mermaid themes with a Draftably preset. `default` and `base` are Drafting, which needs no line. */
+const THEMES: Record<string, string | null> = { default: null, base: null, dark: 'blueprint' };
+
+/** Mermaid's `config.theme` from the frontmatter, when it names a theme Draftably maps. */
+const mappedTheme = (frontmatter: Record<string, unknown> | undefined) => {
+  const config = frontmatter?.config;
+  const name =
+    config && typeof config === 'object' ? (config as Record<string, unknown>).theme : undefined;
+  return typeof name === 'string' && Object.hasOwn(THEMES, name) ? name : undefined;
+};
+
+/**
+ * Every setting's key path (`['config', 'flowchart', 'curve']`); a list, null or `{}` is one
+ * setting. YAML aliases can repeat or nest a mapping inside itself, so a mapping already on the
+ * path is one setting too, and the walk stops at 100 paths.
+ */
+function settingPaths(
+  value: unknown,
+  path: string[] = [],
+  above = new Set<object>(),
+  out: string[][] = [],
+) {
+  if (out.length >= 100) return out;
+  if (
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    !above.has(value) &&
+    Object.keys(value).length
+  ) {
+    above.add(value);
+    for (const [k, v] of Object.entries(value)) settingPaths(v, [...path, k], above, out);
+    above.delete(value);
+  } else out.push(path);
+  return out;
+}
 
 /** Mermaid's link types that native ends cover; a type outside this list is refused. */
 const MERMAID_ENDS: Record<string, Pick<NativeEdge, 'head' | 'tail'>> = {
@@ -72,8 +110,28 @@ function mapMermaidFlow(
     );
     return done();
   }
+  const theme = mappedTheme(parsed.frontmatter);
+  // Paths stay as key lists until they are filtered, so a literal `"config.theme"` key is not
+  // mistaken for the mapped `config` → `theme`.
+  const ignored = (parsed.frontmatter ? settingPaths(parsed.frontmatter) : [])
+    .filter(
+      p =>
+        p.length &&
+        !(p.length === 1 && p[0] === 'title') &&
+        !(theme && p.length === 2 && p[0] === 'config' && p[1] === 'theme'),
+    )
+    .map(p => p.join('.'));
+  if (ignored.length)
+    note(
+      'MERMAID_FRONTMATTER_IGNORED',
+      'Frontmatter settings with no Draftably equivalent were ignored: ' + ignored.join(', ') + '.',
+    );
+  if (snapshot.family === 'flowchart' && snapshot.title) plan.title = plainText(snapshot.title);
   if (snapshot.family === 'sequence')
     return mapMermaidSequence(snapshot, plainText, title, diagnostics);
+  if (snapshot.family === 'gantt') return mapMermaidGantt(snapshot, plainText, title, diagnostics);
+  if (snapshot.family === 'timeline')
+    return mapMermaidTimeline(snapshot, plainText, title, diagnostics);
 
   const label = (value: string, labelType: string, foreignId: string) => {
     if (/<\/?[a-z][\s\S]*?>/i.test(value)) {
@@ -482,6 +540,17 @@ export function importMermaidFlow(
 ): ImportResult {
   const result = mapMermaidFlow(parsed, plainText, title);
   if (!result.nativeSource) return result;
+  const theme = THEMES[(parsed.ok && mappedTheme(parsed.frontmatter)) || 'default'];
+  if (theme) {
+    // The diagram line is first, and a title's own line breaks are escaped, so its end is the
+    // first `\n`. (A regex `.` stops at U+2028, which a title may hold unescaped.)
+    const end = result.nativeSource.indexOf('\n');
+    const source = result.nativeSource;
+    result.nativeSource =
+      end < 0
+        ? source + '\ntheme ' + theme
+        : source.slice(0, end) + '\ntheme ' + theme + source.slice(end);
+  }
   try {
     checkSource(result.nativeSource);
     return result;

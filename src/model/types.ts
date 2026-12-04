@@ -9,6 +9,9 @@ import type { DiagramAppearance, Shade } from './appearance';
 import type { CodeBlock } from './code';
 import type { EndMarker, MessageKind } from './markers';
 import type { Spot, Status } from './status';
+import type { PlacedTimeline } from './timeline';
+import type { IconData } from './iconify';
+import type { TableRow } from './table';
 
 export type ShapeKind =
   | 'box'
@@ -46,6 +49,10 @@ export interface DiagramNode {
   wasSize?: { w: number; h: number };
   /** A link to open from exported drawings. */
   href?: string;
+  /** An icon by Iconify name (`database`, `logos:aws-lambda`); its data is in `Diagram.icons`. */
+  icon?: string;
+  /** `top` draws the icon large over the title; omitted means before the title. */
+  iconPos?: 'left' | 'top';
   /** How many things this box stands for, or a symbol such as `N`; drawn as a stack with a badge. */
   count?: number | string;
   /** A cell's columns (or units), or `var` for a field of variable length. */
@@ -56,6 +63,8 @@ export interface DiagramNode {
   lifeline?: number;
   /** A code node's body and options; its title, when set, is a caption above the code. */
   code?: CodeBlock;
+  /** A member a group's body lists; in a table it draws as a row with a key glyph and type. */
+  row?: TableRow;
 }
 
 export interface DiagramGroup {
@@ -67,6 +76,8 @@ export interface DiagramGroup {
   wasAt?: Point;
   /** A link to open from exported drawings. */
   href?: string;
+  /** An icon drawn in the title band, by Iconify name; its data is in `Diagram.icons`. */
+  icon?: string;
   parentId?: string;
   /** `soft` draws a tint behind the members instead of a frame; `none` draws nothing. */
   frame?: 'soft' | 'none';
@@ -86,6 +97,8 @@ export interface DiagramEdge {
   directed: boolean;
   /** The mark at the target end, when it isn't the plain arrow; see `headOf`. */
   head?: EndMarker;
+  /** A mind-map branch line: drawn with no head, which the source does not say. */
+  branch?: boolean;
   /** The mark at the source end, when it has one; see `tailOf`. */
   tail?: EndMarker;
   emphasis: boolean;
@@ -104,6 +117,8 @@ export interface DiagramEdge {
   /** A code node's range the line leaves from or ends at (`edge e1 a -> sql.copy2`). */
   fromRange?: string;
   toRange?: string;
+  /** Drawn from a table row's `-> table.column`; the source has no `edge` line for it. */
+  inferred?: true;
 }
 
 export interface NodeLayout extends Rect {
@@ -148,7 +163,7 @@ export interface EdgeLayout {
    * Set by the compiler for a forward line in a `flow` scope: its route planned from the ranks.
    * The quick router takes it as it is when it clears every box.
    */
-  plan?: { points: Point[]; fromOffset: number; toOffset: number };
+  plan?: { points: Point[]; fromOffset: number; toOffset: number; bus?: true };
 }
 
 /**
@@ -186,6 +201,8 @@ export interface ContainerLayout {
   manualSize: boolean;
   /** Set for a `cells` group: its members touch, under a title band this tall. */
   cellsBand?: number;
+  /** Set for a `layout g table` group: its cells are database rows. */
+  table?: true;
   /** A byte or bit layout's extra marks, relative to the group's top-left corner. */
   cellsChrome?: CellsChrome;
 }
@@ -218,6 +235,10 @@ export interface NodeStyle {
   color: ColorKey;
   /** Numeric shade; omitted means the default for the object (500 for nodes, 100 for groups). */
   shade?: Shade;
+  /** A mind-map topic below the first level, or a vacant role: with no shade, a pale card. */
+  card?: boolean;
+  /** `role=`: an org chart's assistant, or an open role drawn dashed with faded text. */
+  role?: 'assistant' | 'vacant';
   icon: string;
   /** How it differs between two versions of the diagram. */
   status?: Status;
@@ -321,6 +342,8 @@ export interface Diagram {
     intent: LayoutIntent;
     /** A sequence diagram's frame and the row bands of its `phase` statements. */
     sequence?: SequenceLayout;
+    /** Each timeline's drawing: rows, bands, axis and rules as one display list. */
+    timelines?: PlacedTimeline[];
   };
   styles: Record<string, NodeStyle>;
   collapsed: string[];
@@ -335,6 +358,8 @@ export interface Diagram {
    * it: a note with `states=` shows only in the states it lists.
    */
   drawnState?: string;
+  /** Data of the icons the diagram uses, by name, as the compiler found them. */
+  icons?: Record<string, IconData>;
 }
 
 export type NodeGeometry = Record<string, NodeLayout>;

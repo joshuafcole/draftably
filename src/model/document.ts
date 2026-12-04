@@ -1,9 +1,15 @@
 import { LayoutLab } from '../engines/layout-engine';
+// The defaults alone, so a caller of `emptyDiagram` (the router's own entry) need not bundle the
+// layout engine.
+import { defaults as layoutDefaults } from '../engines/layout/settings';
+import { validMark } from './timeline';
 import { RouteLab } from '../engines/routing-engine';
 import { clamp, clone, finite } from './geometry';
 import { ICONS } from './icons';
+import { ICON_NAME } from './iconify';
 import {
   defaultAppearance,
+  resolveAppearance,
   HEX_COLOR,
   isBuiltInFamily,
   isShade,
@@ -21,6 +27,7 @@ import { MARKERS, MESSAGE_KINDS } from './markers';
 import type { Footnote } from './footnote';
 import { NOTE_SIDES, type Note } from './note';
 import { STATUSES } from './status';
+import { TABLE_KEYS } from './table';
 import { LEGACY_TYPE_STYLE, SHAPES } from './styles';
 import type {
   ContainerLayout,
@@ -47,7 +54,7 @@ export function uid(prefix = 'n') {
 }
 
 export const DEFAULT_SETTINGS: DiagramSettings = {
-  ...LayoutLab.defaults,
+  ...layoutDefaults,
   snap: true,
   showManual: true,
   routing: { ...RouteLab.defaults },
@@ -181,6 +188,8 @@ export function normalize(input: unknown): Diagram {
         : {}),
       ...pastBox(n),
       ...(typeof n.href === 'string' ? { href: n.href } : {}),
+      ...(typeof n.icon === 'string' && ICON_NAME.test(n.icon) ? { icon: n.icon } : {}),
+      ...(n.iconPos === 'top' ? { iconPos: 'top' as const } : {}),
       ...((Number.isInteger(n.count) && n.count > 1) || typeof n.count === 'string'
         ? { count: n.count }
         : {}),
@@ -189,6 +198,15 @@ export function normalize(input: unknown): Diagram {
       ...(n.image ? { image: n.image } : {}),
       ...(finite(n.lifeline) && n.lifeline > 0 ? { lifeline: n.lifeline } : {}),
       ...(n.code && Array.isArray(n.code.lines) ? { code: n.code } : {}),
+      ...(n.row && typeof n.row.type === 'string' && Array.isArray(n.row.keys)
+        ? {
+            row: {
+              type: n.row.type,
+              keys: n.row.keys.filter((k: unknown) => TABLE_KEYS.includes(k as never)),
+              ...(typeof n.row.ref === 'string' ? { ref: n.row.ref } : {}),
+            },
+          }
+        : {}),
     });
   }
   for (const g of data.graph.groups || []) {
@@ -199,6 +217,7 @@ export function normalize(input: unknown): Diagram {
       ...(typeof g.was === 'string' ? { was: g.was } : {}),
       ...pastBox({ wasAt: g.wasAt }),
       ...(typeof g.href === 'string' ? { href: g.href } : {}),
+      ...(typeof g.icon === 'string' && ICON_NAME.test(g.icon) ? { icon: g.icon } : {}),
       ...(g.parentId ? { parentId: g.parentId } : {}),
       ...(g.frame === 'soft' || g.frame === 'none' ? { frame: g.frame } : {}),
       ...(Array.isArray(g.hull) &&
@@ -239,6 +258,7 @@ export function normalize(input: unknown): Diagram {
       ...(e.directed !== false && MARKERS.includes(e.tail) && e.tail !== 'none'
         ? { tail: e.tail }
         : {}),
+      ...(e.branch === true ? { branch: true } : {}),
       emphasis: !!e.emphasis,
       dashed: !!e.dashed || ['dependency', 'annotation'].includes(e.type),
       ...(e.message === 'action' || MESSAGE_KINDS.includes(e.message)
@@ -246,6 +266,7 @@ export function normalize(input: unknown): Diagram {
         : {}),
       ...(e.message === 'reply' && typeof e.replyTo === 'string' ? { replyTo: e.replyTo } : {}),
       ...(STATUSES.includes(e.status) && e.status !== 'same' ? { status: e.status } : {}),
+      ...(e.inferred === true ? { inferred: true as const } : {}),
     });
   }
 
@@ -296,6 +317,8 @@ export function normalize(input: unknown): Diagram {
       shape: (style.shape as ShapeKind) || 'box',
       color: style.color || 'auto',
       ...(style.shade !== undefined ? { shade: style.shade } : {}),
+      ...(style.card === true ? { card: true } : {}),
+      ...(style.role === 'assistant' || style.role === 'vacant' ? { role: style.role } : {}),
       icon: ICONS[style.icon] ? style.icon : '',
       ...(STATUSES.includes(style.status) && style.status !== 'same'
         ? { status: style.status }
@@ -319,6 +342,7 @@ export function normalize(input: unknown): Diagram {
         padding: finite(cfg.padding) ? clamp(cfg.padding, 12, 80) : 24,
         manualSize: cfg.manualSize !== false,
         ...(finite(cfg.cellsBand) ? { cellsBand: cfg.cellsBand } : {}),
+        ...(cfg.table === true ? { table: true as const } : {}),
         ...(cfg.cellsChrome && typeof cfg.cellsChrome === 'object'
           ? { cellsChrome: structuredClone(cfg.cellsChrome) }
           : {}),
@@ -396,6 +420,22 @@ export function normalize(input: unknown): Diagram {
       if (cfg.lane.face === true) next.lane.face = true;
     }
     if (cfg.flow === 'right' || cfg.flow === 'down') next.flow = cfg.flow;
+    // A planned route, such as an org chart's bus: the router takes it only while it still fits.
+    const plan = cfg.plan;
+    if (
+      plan &&
+      Array.isArray(plan.points) &&
+      plan.points.length >= 2 &&
+      plan.points.every((p: Raw) => finite(p?.x) && finite(p?.y)) &&
+      finite(plan.fromOffset) &&
+      finite(plan.toOffset)
+    )
+      next.plan = {
+        points: plan.points.map((p: Raw) => ({ x: p.x, y: p.y })),
+        fromOffset: plan.fromOffset,
+        toOffset: plan.toOffset,
+        ...(plan.bus === true ? { bus: true as const } : {}),
+      };
     out.layout.edges[e.id] = next;
   }
 
@@ -443,6 +483,22 @@ export function normalize(input: unknown): Diagram {
       ...(seq.bars ? { bars: true as const } : {}),
     };
   }
+  // A timeline's marks come from the compiler; keep them when they have their shape.
+  const timelines = (Array.isArray(data.layout?.timelines) ? data.layout.timelines : []).filter(
+    (t: Raw) =>
+      typeof t?.scope === 'string' &&
+      finite(t.x) &&
+      finite(t.y) &&
+      finite(t.dx) &&
+      finite(t.dy) &&
+      Array.isArray(t.ids) &&
+      Array.isArray(t.edges) &&
+      ['x', 'y', 'w', 'h'].every(k => finite(t.bounds?.[k])) &&
+      Array.isArray(t.under) &&
+      Array.isArray(t.over) &&
+      [...t.under, ...t.over].every(validMark),
+  );
+  if (timelines.length) out.layout.timelines = JSON.parse(JSON.stringify(timelines));
   out.collapsed = Array.isArray(data.collapsed)
     ? data.collapsed.filter((id: string) => groups.has(id))
     : [];
@@ -518,7 +574,12 @@ export function normalizeAppearance(input: Raw): DiagramAppearance {
   for (const e of Array.isArray(input.legend) ? input.legend : []) {
     if (e && LEGEND_LINES.includes(e.line)) {
       if (typeof e.label !== 'string') throw Error(`Legend line ${e.line}: a label is required.`);
-      legend.push({ line: e.line, label: e.label });
+      legend.push({
+        line: e.line,
+        label: e.label,
+        ...(MARKERS.includes(e.head) && e.head !== 'none' ? { head: e.head } : {}),
+        ...(MARKERS.includes(e.tail) && e.tail !== 'none' ? { tail: e.tail } : {}),
+      });
       continue;
     }
     if (!e || typeof e.family !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(e.family))
@@ -606,13 +667,26 @@ const sortedKeys = (_key: string, value: unknown) =>
     ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
     : value;
 
+/** Font metrics used by edge labels, group titles and code range ports. */
+export function routingTypography(doc: Diagram) {
+  const { annotation, groupTitle } = resolveAppearance(doc.appearance);
+  return JSON.stringify([annotation, doc.graph.groups.length ? groupTitle : null]);
+}
+
 /**
  * Inputs that affect connection routing. The editor store keeps the key order of the document it
  * replaced, so the worker's freshly projected copy of the same document lists its keys differently.
  */
-export function routingFingerprint(doc: Diagram) {
+export function routingFingerprint(doc: Diagram, typography = routingTypography(doc)) {
   return JSON.stringify(
-    [doc.graph, doc.layout, doc.styles, doc.collapsed, doc.settings.routing],
+    [
+      doc.graph,
+      doc.layout,
+      Object.fromEntries(Object.entries(doc.styles).map(([id, style]) => [id, style.shape])),
+      doc.collapsed,
+      doc.settings.routing,
+      typography,
+    ],
     sortedKeys,
   );
 }

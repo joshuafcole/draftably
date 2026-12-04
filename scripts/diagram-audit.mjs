@@ -33,8 +33,41 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { bucketOf, featuresOf } from './lib/buckets.mjs';
+import { scanNodeBorders } from './lib/node-border.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// Text widths as the renderer measures them: the same advance-width table and face choice as
+// `measureText` and `faceFor` in src/model/fonts.ts (metric version 7). Kerning is ignored there
+// too, so a width here is never narrower than the drawn text.
+const FONT_TABLES = JSON.parse(
+  fs.readFileSync(path.join(root, 'src/model/font-metrics.json'), 'utf8'),
+);
+const decodeText = s =>
+  s
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+/** Width of `text` (SVG-escaped) drawn in the font a `<text>` tag names. */
+function textWidth(text, tag) {
+  const size = +(tag.match(/font-size="([\d.]+)"/)?.[1] ?? 13),
+    weight = +(tag.match(/font-weight="(\d+)"/)?.[1] ?? 500),
+    family = tag.match(/font-family="([^"]*)"/)?.[1] ?? '';
+  const face = /Serif/.test(family)
+    ? 'serif-600'
+    : /Mono/.test(family)
+      ? 'mono-500'
+      : weight >= 600
+        ? 'sans-600'
+        : 'sans-500';
+  const table = FONT_TABLES[face];
+  let units = 0;
+  for (const ch of decodeText(text)) units += table.advances[ch] ?? table.fallback;
+  return (units * size) / table.unitsPerEm;
+}
 const cli = path.join(root, 'scripts/draftably.mjs');
 
 const args = process.argv.slice(2);
@@ -148,6 +181,7 @@ const opposite = { R: 'L', L: 'R', U: 'D', D: 'U' };
 function parseSource(text) {
   const edges = new Map();
   const diamonds = new Set();
+  const groupTitles = new Map();
   let direction,
     edgeGap = 16;
   for (const raw of text.split('\n')) {
@@ -156,12 +190,14 @@ function parseSource(text) {
     if (e) edges.set(e[1], { source: e[2], target: e[3], label: /"[^"]+"/.test(line) });
     const n = line.match(/^node\s+(\S+)\b.*\bshape=diamond\b/);
     if (n) diamonds.add(n[1]);
+    const t = line.match(/^group\s+(\S+)\s+"((?:[^"\\]|\\.)*)"/);
+    if (t) groupTitles.set(t[1], t[2].split('\\n')[0]);
     const l = line.match(/^layout\s+root\b.*direction=(right|down)/);
     if (l) direction = l[1];
     const g = line.match(/^routing\b.*\b(?:edge|port)-gap=(\d+)/g);
     if (g) for (const m of g) edgeGap = Math.max(edgeGap, +m.match(/(\d+)$/)[1]);
   }
-  return { edges, diamonds, direction, edgeGap };
+  return { edges, diamonds, direction, edgeGap, groupTitles };
 }
 
 // ---------- SVG parsing (edge label boxes) ----------
@@ -175,8 +211,7 @@ function groupTitleInk(svg, g) {
     /<text x="([-\d.]+)" y="([-\d.]+)"[^>]*font-size="([\d.]+)" font-weight="600"[^>]*>([^<]*)</g;
   for (const m of svg.matchAll(re)) {
     if (Math.abs(+m[1] - (g.x + 33)) > 1 || Math.abs(+m[2] - (g.y + 17)) > 1) continue;
-    const chars = m[4].replace(/&[a-z#0-9]+;/g, '_').length;
-    return { x: g.x + 3, y: g.y + 2, w: 30 + chars * +m[3] * 0.62 + 8, h: 28 };
+    return { x: g.x + 3, y: g.y + 2, w: 30 + textWidth(m[4], m[0]) + 8, h: 28 };
   }
   return { x: g.x + 2, y: g.y + 2, w: g.w - 4, h: 28 };
 }
@@ -196,10 +231,9 @@ function parseLabels(svg) {
   // The text itself, inside the label's padding: the renderer pads the measured text by 8px
   // each side (to at least 36px wide) and centres one line of the annotation type in the box.
   for (const label of labels) {
-    const tag = svg.slice(label.at).match(/<text[^>]*font-size="([\d.]+)"/);
+    const tag = svg.slice(label.at).match(/<text[^>]*font-size="([\d.]+)"[^>]*>/);
     const size = tag ? +tag[1] : 10.5;
-    const chars = label.text.replace(/&[a-z#0-9]+;/g, '_').length;
-    const w = Math.min(label.w - 16, chars * size * 0.62);
+    const w = Math.min(label.w - 16, textWidth(label.text, tag ? tag[0] : ''));
     const c = center(label);
     label.ink = { x: c.x - w / 2, y: c.y - size / 2, w, h: size };
   }
@@ -243,8 +277,13 @@ function parseColors(svg) {
   const re =
     /<(?:rect|path|ellipse|circle)[^>]*fill="(#[0-9A-Fa-f]{6})"[^>]*stroke="#[0-9A-Fa-f]{6}"[^>]*\/>\s*(?:<svg[\s\S]*?<\/svg>\s*)?<text[^>]*fill="(#[0-9A-Fa-f]{6})"[^>]*>(?:<tspan[^>]*>)?([^<]*)/g;
   let m;
-  while ((m = re.exec(svg)))
+  while ((m = re.exec(svg))) {
+    // A legend swatch is followed by its label, which sits on the canvas beside it.
+    const box = m[0].match(/^<rect[^>]* x="([-\d.]+)"[^>]* width="([\d.]+)"/),
+      at = m[0].match(/<text[^>]* x="([-\d.]+)"/);
+    if (box && at && +at[1] > +box[1] + +box[2]) continue;
     pairs.push({ fill: m[1], ink: m[2], text: m[3], ratio: +contrast(m[1], m[2]).toFixed(2) });
+  }
   const connection = svg.match(/<path d="M[^"]+" fill="none" stroke="(#[0-9A-Fa-f]{6})"/)?.[1];
   return {
     canvas,
@@ -466,7 +505,7 @@ function measure(file) {
   if (!check.ok) return { file, error: check.out.trim() };
   const geo = JSON.parse(run('inspect', file).out);
   const svg = run('inspect', file, '--svg').out;
-  const { edges, diamonds, direction, edgeGap } = parseSource(source);
+  const { edges, diamonds, direction, edgeGap, groupTitles } = parseSource(source);
 
   const byId = new Map(geo.nodes.map(n => [n.id, n]));
   const parents = new Set(geo.nodes.map(n => n.parent));
@@ -637,6 +676,109 @@ function measure(file) {
     }
   }
 
+  // Issue-sweep metrics (2026-11-20, metric version 6; text widths measured since version 7). Each one names the issue it measures.
+  // On an outline (#586): a line runs along a box's own side, as a port that slides along the
+  // border before it turns. A line should leave and arrive square to the side. Once per line:
+  // boxes in a table share the line that runs along all of them.
+  for (const r of routes) {
+    const runs = r.segs.map(straight).filter(Boolean);
+    const on = leaves.filter(n =>
+      runs.some(s =>
+        sides(n).some(side => Math.abs(s.at - side.at) < 1.5 && alongside(s, side) > 4),
+      ),
+    );
+    if (on.length)
+      note('edge-on-node-border', `${r.id} along ${on.map(n => n.id).join(', ')}'s outline`);
+  }
+  // Off centre in a gap (#595): the only line in a gap under 80px between two facing sides (box
+  // or group border) sits more than 4px nearer one side than the other, at least 8px from both.
+  const faces = [...leaves, ...groups].flatMap(sides);
+  for (const r of routes) {
+    for (const s of r.segs.map(straight).filter(s => s && s.to - s.from > 40)) {
+      const nearest = out =>
+        faces
+          .filter(f => f.axis === s.axis && alongside(s, f) > 20 && (s.at - f.at) * out > EPS)
+          .reduce(
+            (best, f) => (!best || Math.abs(s.at - f.at) < Math.abs(s.at - best.at) ? f : best),
+            null,
+          );
+      const lo = nearest(1),
+        hi = nearest(-1);
+      const onFace = faces.some(
+        f => f.axis === s.axis && Math.abs(s.at - f.at) < 1.5 && alongside(s, f) > 4,
+      );
+      if (!lo || !hi || onFace) continue;
+      const [a, b] = [s.at - lo.at, hi.at - s.at];
+      // Under 8px from a side is a line on a border or outline, which other metrics count.
+      if (a + b > 80 || Math.min(a, b) < 8 || Math.abs(a - b) <= 4) continue;
+      const shared = routes.some(
+        o =>
+          o !== r &&
+          o.segs.some(sg => {
+            const t = straight(sg);
+            return t && t.axis === s.axis && t.at > lo.at && t.at < hi.at && alongside(s, t) > 20;
+          }),
+      );
+      if (!shared) {
+        note('off-center-gap', `${r.id} ${Math.round(a)}/${Math.round(b)}px between sides`);
+        break;
+      }
+    }
+  }
+  // Through a title's text (#604): any run through a group title's letters, the last leg into a
+  // top member included. Frame titles sit at the frame's top left; soft titles at the hull's.
+  const titleInk = new Map();
+  for (const g of groups) {
+    const title = groupTitles.get(g.id);
+    if (!title) continue;
+    const esc = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/&/g, '&amp;');
+    const m = svg.match(
+      new RegExp(`<text x="([-\\d.]+)" y="([-\\d.]+)"[^>]*font-size="([\\d.]+)"[^>]*>${esc}<`),
+    );
+    if (!m) continue;
+    const size = +m[3];
+    titleInk.set(g.id, {
+      x: +m[1] - 2,
+      y: +m[2] - size / 2 - 2,
+      w: textWidth(title, m[0]) + 4,
+      h: size + 4,
+    });
+  }
+  for (const r of routes)
+    for (const [id, ink] of titleInk)
+      if (r.segs.some(sg => segHitsRect(sg, ink)))
+        note('edge-through-title', `${r.id} through ${id}'s title`);
+  // Non-facing ports (#606): two boxes stacked in adjacent rows (or columns), their spans
+  // overlapping by 32px or more with a 32px gap between that no other box enters, and the line
+  // leaves or arrives on another side and doubles back across the stack.
+  for (const r of routes) {
+    const s = byId.get(r.source),
+      t = byId.get(r.target);
+    if (!s || !t || parents.has(s.id) || parents.has(t.id) || r.segs.length < 2) continue;
+    for (const [axis, size, across, acrossSize] of [
+      ['y', 'h', 'x', 'w'],
+      ['x', 'w', 'y', 'h'],
+    ]) {
+      const overlap =
+        Math.min(s[across] + s[acrossSize], t[across] + t[acrossSize]) -
+        Math.max(s[across], t[across]);
+      const gap = Math.max(t[axis] - (s[axis] + s[size]), s[axis] - (t[axis] + t[size]));
+      if (overlap < 32 || gap < 32) continue;
+      const lo = Math.max(s[across], t[across]),
+        near = Math.min(s[axis] + s[size], t[axis] + t[size]);
+      const corridor =
+        axis === 'y'
+          ? { x: lo, y: near, w: overlap, h: gap }
+          : { x: near, y: lo, w: gap, h: overlap };
+      if (leaves.some(n => n !== s && n !== t && rectsOverlap(n, corridor))) continue;
+      const coords = r.points.map(p => p[across]);
+      const steps = coords.slice(1).map((c, i) => Math.sign(Math.round(c - coords[i])));
+      const moves = steps.filter(Boolean);
+      const reverses = moves.some((m, i) => i && m !== moves[i - 1]);
+      if (reverses) note('non-facing-ports', `${r.id} doubles back between ${s.id} and ${t.id}`);
+    }
+  }
+
   // Orderliness: does routing look drawn on purpose? Lines sharing a corridor should keep one
   // pitch, edges fanning out of (or into) one side should turn at the same place, ports on a
   // side should be spread evenly, and no edge should carry a tiny zigzag.
@@ -782,8 +924,12 @@ function measure(file) {
               Math.min(sg.to, st.to) - Math.max(sg.from, st.from) > 20,
           ),
       );
+    // A title wider than the content widens the frame and centers the content (#591). Equal
+    // left and right insets above the bottom one are that centering, not uneven padding.
+    pad.centered =
+      Math.abs(pad.left - pad.right) <= 12 && Math.min(pad.left, pad.right) > pad.bottom + 12;
     pads.push(pad);
-    const sides3 = ['left', 'right', 'bottom']
+    const sides3 = (pad.centered ? ['left', 'right'] : ['left', 'right', 'bottom'])
       .filter(side => !pad.channel[side] || pad[side] <= 24)
       .map(side => pad[side]);
     if (sides3.length && Math.max(...sides3) - Math.min(...sides3) > 12) {
@@ -791,7 +937,9 @@ function measure(file) {
     }
   }
   for (const side of ['left', 'top']) {
-    const values = pads.filter(p => !p.channel[side]).map(p => p[side]);
+    const values = pads
+      .filter(p => !p.channel[side] && !(side === 'left' && p.centered))
+      .map(p => p[side]);
     if (values.length > 1 && Math.max(...values) - Math.min(...values) > 8) {
       note(
         'padding-varies',
@@ -1168,6 +1316,10 @@ function measure(file) {
       'tight-group-gap',
       'uneven-group-gap',
       'label-through-text',
+      'edge-on-node-border',
+      'off-center-gap',
+      'edge-through-title',
+      'non-facing-ports',
       'labels-too-close',
       'label-beside-line',
       'empty-area',
@@ -1214,6 +1366,10 @@ function measure(file) {
     'tight-group-gap': 2,
     'uneven-group-gap': 1,
     'label-through-text': 6,
+    'edge-on-node-border': 2,
+    'off-center-gap': 1,
+    'edge-through-title': 3,
+    'non-facing-ports': 2,
     'labels-too-close': 2,
     'label-beside-line': 1,
     'empty-area': 3,
@@ -1226,6 +1382,7 @@ function measure(file) {
   const defectIndex = +(raw / Math.max(1, routes.length / 10)).toFixed(1);
 
   const expectations = [...source.matchAll(/^\s*#\s*expect\s+(.+)$/gm)].map(m => m[1].trim());
+  const borderScan = scanNodeBorders(svg);
 
   return {
     file: path.basename(file),
@@ -1261,10 +1418,20 @@ function measure(file) {
       y: Math.round(hole.y),
     },
     edgeStretch: stretch,
+    nodeBorderRuns: borderScan.findings,
+    nodeBorderCoverage: {
+      routes: borderScan.routes,
+      expectedRoutes: borderScan.expectedRouteIds?.length ?? routes.length,
+      nodes: borderScan.nodes,
+      expectedNodes: borderScan.expectedNodeIds?.length ?? leaves.length,
+      errors: borderScan.validationErrors,
+    },
     counts,
     defectIndex,
     issues,
+    shape: { ...featuresOf(source, geo), bucket: bucketOf(featuresOf(source, geo)) },
     geo,
+    svg,
   };
 }
 
@@ -1590,10 +1757,13 @@ for (const slug of slugs) {
   }
   const outSlug = path.join(outDir, slug);
   fs.mkdirSync(outSlug, { recursive: true });
+  // The plain drawing of each render, for `audit:compare --review`.
+  for (const r of results)
+    if (r.svg) fs.writeFileSync(path.join(outSlug, r.file.replace('.draft', '.svg')), r.svg);
   fs.writeFileSync(
     path.join(outSlug, 'metrics.json'),
     JSON.stringify(
-      results.map(({ geo: _geo, ...r }) => r),
+      results.map(({ geo: _geo, svg: _svg, ...r }) => r),
       null,
       2,
     ),

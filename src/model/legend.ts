@@ -9,6 +9,7 @@ import {
   tailOf,
   type EndMarker,
 } from './markers';
+import { iconAt, type IconData } from './iconify';
 import { GHOST_DASH } from './position-marks';
 import {
   MARKER,
@@ -30,9 +31,17 @@ export const markerMarkup = (x: number, y: number, ink: string, canvas: string, 
 /** Space between entries that share a row. */
 const GAP = 24;
 
-/** Width of a row's swatch: a message's line is longer, for the marks at its ends. */
+/** Size of an entry's icon, drawn after its swatch. */
+const LEGEND_ICON = 14;
+
+/** Width of a row's swatch: a message's line is longer, for the marks at its ends. An icon
+ * follows the swatch. */
 const swatchW = (e?: LegendEntry) =>
-  e?.caption ? -8 : e?.message && e.message !== 'action' ? 28 : 16;
+  e?.caption
+    ? -8
+    : e?.line && (e.head || e.tail)
+      ? 44
+      : (e?.message && e.message !== 'action' ? 28 : 16) + (e?.icon ? LEGEND_ICON + 6 : 0);
 
 /** Width of one entry: its swatch, the gap after it, and its label. */
 const entryW = (look: ResolvedAppearance, label: string, e?: LegendEntry) =>
@@ -49,17 +58,17 @@ function endMark(kind: EndMarker, x: number, y: number, tail: boolean, look: Res
   return `<path transform="${at}" d="${s.d}" fill="${markerFill(kind, look.connection, look.canvas)}" stroke="${look.connection}" stroke-width="${MARKER_STROKE}" stroke-linecap="round" stroke-linejoin="round"/>`;
 }
 
-/** The mark of a kind of message: its line and ends, or a local action's box. */
+/** The mark of a kind of message: its line and ends, or a local action's box. A line row with ends draws the same way. */
 function messageSwatch(e: LegendEntry, left: number, mid: number, look: ResolvedAppearance) {
   const ink = look.connection;
   if (e.message === 'action')
     return `<rect x="${left}" y="${mid - 6}" width="16" height="12" rx="3" fill="none" stroke="${ink}" stroke-width="1.4"/>`;
-  const ends = { message: e.message },
+  const ends = e.message ? { message: e.message } : { head: e.head ?? 'none', tail: e.tail },
     [head, tail] = [headOf(ends), tailOf(ends)],
     stop = (k: EndMarker) => (k === 'none' ? 0 : MARKER_SHAPES[k].stop),
     right = left + swatchW(e);
   return (
-    `<line x1="${left + stop(tail)}" y1="${mid}" x2="${right - stop(head)}" y2="${mid}" stroke="${ink}" stroke-width="1.4" stroke-linecap="round"${e.message === 'reply' ? ' stroke-dasharray="5 5"' : ''}/>` +
+    `<line x1="${left + stop(tail)}" y1="${mid}" x2="${right - stop(head)}" y2="${mid}" stroke="${ink}" stroke-width="1.4" stroke-linecap="round"${e.message === 'reply' || e.line === 'dashed' ? ' stroke-dasharray="5 5"' : ''}/>` +
     endMark(tail, left, mid, true, look) +
     endMark(head, right, mid, false, look)
   );
@@ -100,8 +109,17 @@ export function legendSize(
 
 export type LegendLayout = ReturnType<typeof legendSize>;
 
-/** SVG markup for the key laid out by `legendSize`, with its top-left corner at (x, y). */
-export function legendMarkup(look: ResolvedAppearance, key: LegendLayout, x: number, y: number) {
+/**
+ * SVG markup for the key laid out by `legendSize`, with its top-left corner at (x, y). `icons`
+ * holds the data of the icons entries name.
+ */
+export function legendMarkup(
+  look: ResolvedAppearance,
+  key: LegendLayout,
+  x: number,
+  y: number,
+  icons?: Record<string, IconData>,
+) {
   const { row } = key,
     { family, size, weight } = look.annotation;
   return key.items
@@ -117,7 +135,8 @@ export function legendMarkup(look: ResolvedAppearance, key: LegendLayout, x: num
         swatch =
           `<line x1="${left + 8}" y1="${mid - 9}" x2="${left + 8}" y2="${mid + 9}" stroke="${look.muted}" stroke-width="1" stroke-dasharray="3 3"/>` +
           `<rect x="${left + 4}" y="${mid - 6}" width="8" height="12" rx="1.5" fill="${look.canvas}" stroke="${look.connection}" stroke-width="1.2"/>`;
-      else if (e.legend?.message) swatch = messageSwatch(e.legend, left, mid, look);
+      else if (e.legend?.message || e.legend?.head || e.legend?.tail)
+        swatch = messageSwatch(e.legend, left, mid, look);
       else if (e.legend?.line) {
         // A line row draws a short connection in the style it explains.
         swatch = `<line x1="${left}" y1="${mid}" x2="${left + 16}" y2="${mid}" stroke="${look.connection}" stroke-width="1.4"${e.legend.line === 'dashed' ? ' stroke-dasharray="5 5"' : ''}/>`;
@@ -148,6 +167,16 @@ export function legendMarkup(look: ResolvedAppearance, key: LegendLayout, x: num
           ) +
           (p.marker ? markerMarkup(left + 16, top + (row - 12) / 2, c.stroke, look.canvas, 4) : '');
       }
+      if (e.legend?.icon)
+        swatch += iconAt(
+          icons,
+          e.legend.icon,
+          left + swatchW(e.legend) - LEGEND_ICON,
+          mid - LEGEND_ICON / 2,
+          LEGEND_ICON,
+          look.text,
+          `legend-icon-${e.x}-${e.y}`,
+        );
       return (
         swatch +
         `<text x="${left + swatchW(e.legend) + 8}" y="${mid}" dominant-baseline="central" font-family="${esc(family)}" font-size="${size}" font-weight="${weight}" fill="${look.text}">${esc(e.label)}</text>`

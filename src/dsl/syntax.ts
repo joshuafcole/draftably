@@ -22,11 +22,23 @@ import {
   type ThemeId,
 } from '../model/appearance';
 import { FONT_ROLES, type FontRole } from '../model/fonts';
+import {
+  checkWhen,
+  readTimelineOptions,
+  readWhen,
+  TIMELINE_ATTRS,
+  type TimelineOptions,
+  type TimelineWhen,
+} from './timeline';
 import { MARKERS, MESSAGE_KINDS, type EndMarker, type MessageKind } from '../model/markers';
 import { EDITORS } from '../model/link';
-import { CODE_MAX_WIDTH, CODE_TAB, codeLines, type CodeBlock } from '../model/code';
+import { CODE_MAX_WIDTH, CODE_TAB, codeFromBody, type CodeBlock } from '../model/code';
+import { drawTable, readTable } from '../model/code-table';
 import { langOf, parseSrc, srcBody, type CodeFiles } from '../model/code-src';
 import { NO_STATE, NOTE_SIDES, NOTE_WIDTH } from '../model/note';
+import { ICON_NAME } from '../model/iconify';
+import type { TableRow } from '../model/table';
+import { readBodyRows } from './table-rows';
 import type { Status } from '../model/status';
 import type {
   ColorKey,
@@ -247,7 +259,8 @@ function statementOf(
 
 // --- Formatting --------------------------------------------------------------------------------
 
-const BARE = /^[A-Za-z0-9_.,;+-]+$|^->$/;
+// A `:` stays bare so `icon=logos:aws-lambda` prints as written.
+const BARE = /^[A-Za-z0-9_.,;+:-]+$|^->$/;
 const printWord = (w: Word) =>
   w.quoted || !BARE.test(w.value) ? JSON.stringify(w.value) : w.value;
 
@@ -286,7 +299,7 @@ export const formatSource = (source: string) => printSource(readSource(source));
 export type DslColor = ColorKey | 'auto';
 export type DslShape = Exclude<ShapeKind, 'icon' | 'image'>;
 /** `cells` lays a group's members edge to edge as one object: a sequence, table or byte layout. */
-export type Algorithm = 'flow' | 'row' | 'column' | 'lanes' | 'sequence' | 'cells';
+export type Algorithm = 'flow' | 'row' | 'column' | 'lanes' | 'sequence' | 'cells' | 'timeline';
 
 export interface ModelObject {
   id: string;
@@ -314,6 +327,10 @@ export interface ModelObject {
   wasSize?: { w: number; h: number };
   /** A link to open from exported drawings, such as a source file or URL. */
   href?: string;
+  /** An icon by Iconify name: a bare name is Lucide (`database`), `prefix:name` another set. */
+  icon?: string;
+  /** Nodes only: `top` draws the icon large over the label; omitted means before the label. */
+  iconPos?: IconPos;
   /**
    * Nodes only: how many things this one box stands for, drawn as a stack with a badge. A short
    * symbol such as `N` or `many` stands for an unknown number.
@@ -333,6 +350,16 @@ export interface ModelObject {
   /** Cells only: how many columns (or units) of its group's grid the cell covers; `var` for a
    * field of variable length in a byte or bit layout. */
   span?: number | 'var';
+  /** Timeline nodes: the dates and row text that place them; `milestone` lines set `milestone`. */
+  when?: TimelineWhen;
+  /** A member a group's body lists: its type, key marks and the row it refers to. */
+  row?: TableRow;
+  /** Nodes only: `role=` in an org chart. A vacant role draws dashed and muted anywhere. */
+  role?: 'assistant' | 'vacant';
+  /** Set by `withMindmaps` on every topic below the root: the family of its mind-map branch. */
+  branch?: string;
+  /** Set by `withMindmaps` below the first level: drawn as a pale card of `branch`. */
+  card?: true;
   line: number;
 }
 
@@ -352,10 +379,16 @@ export interface ModelEdge {
   directed?: false;
   /** `head=`: the mark at the target end, when it isn't the plain arrow. */
   head?: EndMarker;
+  /** Set by `withMindmaps`: a mind-map branch line, drawn with no head. */
+  branch?: true;
   /** `tail=`: the mark at the source end, when it has one. */
   tail?: EndMarker;
   /** `constraint=false`: drawn and routed, but layout doesn't rank or order by it. */
   constraint?: false;
+  /** Set by `withMindmaps`: a mind-map cross-link with an end the tree does not reach. */
+  offTree?: true;
+  /** `kind=`, `head=`, `tail=` or `directed=` is written, so a mind map never makes it a branch. */
+  styled?: true;
   /** Sequence diagrams: `message=`, or `action` for an `action` line. */
   message?: MessageKind;
   /** `answers=`: the earlier message a reply answers. */
@@ -363,6 +396,8 @@ export interface ModelEdge {
   /** Set by `validateReferences` for an end written as a code range, `sql.copy2`. */
   fromRange?: string;
   toRange?: string;
+  /** Drawn from a body row's `-> table.column`, not written as an `edge` line. */
+  inferred?: true;
   line: number;
 }
 
@@ -373,6 +408,10 @@ export interface EngineRecipe {
 }
 
 /** Image shapes a drawing can aim for (`fit=`, `vary --fit`): width over height. */
+/** How an org chart places a manager whose reports are all leaves. */
+export const ORG_LEAVES = ['auto', 'stack', 'split', 'row'] as const;
+export type OrgLeaves = (typeof ORG_LEAVES)[number];
+
 export const FITS = { wide: 2, slide: 1.78, square: 1, page: 0.77, tall: 0.6 } as const;
 export type Fit = keyof typeof FITS;
 
@@ -381,16 +420,24 @@ export interface ModelLayout {
   algorithm: Algorithm;
   /** Set when the scope is arranged by a layout engine instead of a built-in recipe. */
   engine?: EngineRecipe;
+  /** `mindmap`: the center topic. The scope is a tree engine run with this node in the middle. */
+  mindmap?: string;
+  /** `orgchart`: the top of the chart and how leaf reports sit; see `src/dsl/orgchart.ts`. */
+  orgchart?: { root: string; leaves: OrgLeaves };
   direction: 'auto' | 'right' | 'down';
   /** `cells` only: columns in each row of the grid; one row or column without it. */
   columns?: number;
   /** `cells` only: a byte or bit layout, where each column is one unit of the same width. */
   unit?: 'bit' | 'byte';
+  /** `cells` only, from `layout g table`: one column of database rows. */
+  table?: true;
   /** With `unit`: the width of one unit, and whether unit numbers run above the first row. */
   unitWidth?: number;
   ruler?: boolean;
   /** `sequence` only: draw a bar on a participant's lifeline while it is at work on a call. */
   activations?: true;
+  /** `timeline` only: today, the zoom window and the axis width. */
+  timeline?: TimelineOptions;
   /** `flow` only: whether a long run of ranks folds into bands. Engines take `fold` as a param. */
   fold: 'auto' | 'never';
   /** Root only: the image shape to aim for; compile tries direction and folding to get closest. */
@@ -463,6 +510,8 @@ export const POSITION_HINTS: HintType[] = ['near', 'nudge', 'stay', 'pin'];
 export interface Model {
   title: string;
   objects: ModelObject[];
+  /** Set by the compiler: the frameless groups it took out for layout. Timelines read their bands here. */
+  dissolvedGroups?: ModelObject[];
   edges: ModelEdge[];
   layouts: ModelLayout[];
   hints: Hint[];
@@ -617,7 +666,21 @@ export const DSL_SHAPES: DslShape[] = [
   'code',
 ];
 /** Attributes only a code node takes. */
-const CODE_ATTRS = ['lang', 'tab', 'wrap', 'numbers', 'start', 'max-width', 'src'];
+/** Where a node's icon sits: before the label (the default) or large above it. */
+export const ICON_POSITIONS = ['left', 'top'] as const;
+export type IconPos = (typeof ICON_POSITIONS)[number];
+
+const CODE_ATTRS = [
+  'lang',
+  'tab',
+  'wrap',
+  'numbers',
+  'table',
+  'labels',
+  'start',
+  'max-width',
+  'src',
+];
 /** Shapes a node's box can draw as it was: a marker's box is a thin cut, so it has no other shape. */
 export const PAST_SHAPES = DSL_SHAPES.filter(s => s !== 'marker' && s !== 'portal' && s !== 'code');
 const FRAMES = ['box', 'soft', 'none'] as const;
@@ -684,6 +747,17 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
       return w!.value;
     };
     const text = (w: Word | undefined) => w?.value ?? '';
+    // A label read from `"a\\nb"` shows a backslash and an n: usually a line break escaped twice.
+    const label = (w: Word | undefined, owner: string) => {
+      const v = text(w);
+      if (w?.quoted && v.includes('\\n'))
+        m.warnings.push({
+          code: 'literal-newline',
+          message: `${owner} displays a literal backslash and n. For a line break, change \\\\n to \\n in the .draft source.`,
+          line,
+        });
+      return v;
+    };
     const num = (key: string, fallback: number, min = -100_000, max = 100_000) => {
       const w = attrs.get(key);
       if (w === undefined) return fallback;
@@ -702,6 +776,25 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
       const value = (attrs.get(key)?.value ?? fallback) as T;
       assert(choices.includes(value), `Expected ${key}=${choices.join('|')}; got ${value}.`);
       return value;
+    };
+    // `icon=database` (Lucide) or `icon=prefix:name` (any Iconify set); `icon-pos=` places it.
+    const iconOf = (shape?: string) => {
+      const w = attrs.get('icon');
+      assert(
+        !attrs.has('icon-pos') || w,
+        'icon-pos= places an icon. Add icon=<name>, or remove icon-pos=.',
+      );
+      if (!w) return {};
+      assert(
+        ICON_NAME.test(w.value),
+        `Expected icon=<name> such as icon=database or icon=logos:aws-lambda; got ${w.value || 'nothing'}.`,
+      );
+      assert(
+        shape !== 'diamond' && shape !== 'code' && shape !== 'marker',
+        `A ${shape} takes no icon. Remove icon=, or use another shape.`,
+      );
+      const pos = choice('icon-pos', 'left', ICON_POSITIONS);
+      return { icon: w.value, ...(pos === 'top' ? { iconPos: pos } : {}) };
     };
     const shadeOf = (w: Word) => {
       const n = Number(w.value);
@@ -726,7 +819,7 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
     // Only a code node takes a body; the node and group case says so for those two.
     assert(
       !s.body || command === 'node' || command === 'group',
-      `The ${command} line takes no body. Only a code node (node id shape=code <<TAG) does.`,
+      `The ${command} line takes no body. Only a code node (node id shape=code <<TAG) or a group does.`,
     );
     const status: Status | undefined = s.mark && MARKS[s.mark];
     assert(
@@ -900,10 +993,8 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
         if (code) count(1, 2);
         else count(2);
         assert(
-          !s.body || code,
-          command === 'node'
-            ? 'Only a code node takes a body. Add shape=code, or remove the <<TAG body.'
-            : 'A group takes no body. Remove the <<TAG body.',
+          !s.body || code || command === 'group',
+          'Only a code node or a group takes a body. Add shape=code, or remove the <<TAG body.',
         );
         assert(
           !(s.body && attrs.has('src')),
@@ -931,8 +1022,12 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
                 'href',
                 'count',
                 'span',
+                'icon',
+                'icon-pos',
+                'role',
+                ...TIMELINE_ATTRS,
               ]
-            : ['in', 'color', 'shade', 'was', 'was-at', 'href', 'frame', 'fold'],
+            : ['in', 'color', 'shade', 'was', 'was-at', 'href', 'frame', 'fold', 'icon'],
         );
         const oid = id(args[0]);
         assert(oid !== 'root', 'root is reserved for the outer layout scope.');
@@ -953,11 +1048,23 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
             `Expected src="path" or src="path#L10-L40"; got ${src?.value}.`,
           );
           const read = ref ? srcBody(src!.value, ref, files?.[ref.path], tab) : undefined,
-            lang = attrs.has('lang') ? text(attrs.get('lang')) : ref && langOf(ref.path);
+            lang = attrs.has('lang') ? text(attrs.get('lang')) : ref && langOf(ref.path),
+            table = choice('table', 'off', ['on', 'off'] as const) === 'on',
+            // The body is read once: a heredoc keeps its text for the Editor, and a table its cells.
+            cells = read && table && !read.placeholder ? readTable(read.lines) : undefined,
+            body = read
+              ? { lines: cells ? drawTable(cells) : read.lines, ...(cells ? { cells } : {}) }
+              : codeFromBody(s.body!.lines, table, tab);
           return {
-            lines: read ? read.lines : codeLines(s.body!.lines, tab),
+            ...body,
+            ...(table ? { table } : {}),
+            ...(tab !== CODE_TAB ? { tab } : {}),
+            ...(attrs.has('wrap') ? { wrapSet: true } : {}),
+            ...(choice('labels', 'leader', ['leader', 'inside'] as const) === 'inside'
+              ? { labels: 'inside' as const }
+              : {}),
             ...(lang && !read?.placeholder ? { lang } : {}),
-            wrap: choice('wrap', 'on', ['on', 'off'] as const) === 'on',
+            wrap: choice('wrap', table ? 'off' : 'on', ['on', 'off'] as const) === 'on',
             numbers: choice('numbers', 'off', ['on', 'off'] as const) === 'on',
             start: num('start', read?.start ?? 1, 0, 1_000_000),
             maxWidth: num('max-width', CODE_MAX_WIDTH, 120, 8000),
@@ -983,7 +1090,7 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
         m.objects.push({
           id: oid,
           type: command,
-          label: text(args[1]),
+          label: label(args[1], `${command === 'node' ? 'Node' : 'Group'} ${oid}`),
           parent: attrs.has('in') ? id(attrs.get('in')) : 'root',
           color,
           ...(shade !== undefined ? { shade } : {}),
@@ -992,7 +1099,11 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
           ...(s.mark ? { status } : {}),
           ...was(),
           ...(attrs.has('href') ? { href: text(attrs.get('href')) } : {}),
+          ...iconOf(command === 'node' ? (attrs.get('shape')?.value ?? 'box') : 'group'),
           ...(attrs.has('count') ? { count: countOf('count', 2) } : {}),
+          ...(attrs.has('role')
+            ? { role: choice('role', 'vacant', ['assistant', 'vacant'] as const) }
+            : {}),
           ...(command === 'group' && choice('fold', 'auto', ['auto', 'never']) === 'never'
             ? { fold: 'never' as const }
             : {}),
@@ -1005,6 +1116,47 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
                   attrs.get('span')!.value === 'var' ? ('var' as const) : num('span', 1, 1, 4096),
               }
             : {}),
+          ...(command === 'node' && readWhen(attrs, fail) ? { when: readWhen(attrs, fail) } : {}),
+          line,
+        });
+        // A group's body lists its members, one per line, each an ordinary node `group.name`.
+        if (command === 'group' && s.body)
+          for (const r of readBodyRows(s.body.lines, line + 1, (message, at) => {
+            throw new DslError(message, at);
+          })) {
+            const rid = `${oid}.${r.name}`;
+            if (objectIds.has(rid)) throw new DslError(`Duplicate node/group id ${rid}.`, r.line);
+            objectIds.add(rid);
+            m.objects.push({
+              id: rid,
+              type: 'node',
+              label: r.name,
+              parent: oid,
+              color: 'auto',
+              shape: 'box',
+              ...(r.mark ? { status: MARKS[r.mark] } : {}),
+              row: r.row,
+              line: r.line,
+            });
+          }
+        break;
+      }
+      case 'milestone': {
+        // A dated rule across every band of a timeline. It shares the node id namespace.
+        count(2);
+        allow(['at', 'from', 'to', 'in']);
+        const oid = id(args[0]);
+        assert(oid !== 'root', 'root is reserved for the outer layout scope.');
+        assert(!objectIds.has(oid), `Duplicate node/group id ${oid}.`);
+        objectIds.add(oid);
+        m.objects.push({
+          id: oid,
+          type: 'node',
+          label: label(args[1], `Milestone ${oid}`),
+          parent: attrs.has('in') ? id(attrs.get('in')) : 'root',
+          color: 'auto',
+          shape: 'box',
+          when: readWhen(attrs, fail, true) ?? fail('A milestone takes one date: at=YYYY-MM-DD.'),
           line,
         });
         break;
@@ -1056,7 +1208,7 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
           id: eid,
           source: id(args[1]),
           target: id(args[3]),
-          label: text(args[4]),
+          label: label(args[4], `Edge ${eid}`),
           dashed: choice('kind', 'sync', ['sync', 'async']) === 'async' || message === 'reply',
           ...(message ? { message } : {}),
           ...(attrs.has('answers') ? { replyTo: id(attrs.get('answers')) } : {}),
@@ -1067,6 +1219,9 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
           ...(tail !== 'none' ? { tail } : {}),
           ...(choice('constraint', 'true', ['true', 'false']) === 'false'
             ? { constraint: false as const }
+            : {}),
+          ...(['kind', 'head', 'tail', 'directed'].some(k => attrs.has(k))
+            ? { styled: true as const }
             : {}),
           ...(s.mark ? { status } : {}),
           ...was(),
@@ -1129,8 +1284,37 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
           'min-height',
           ...(scope === 'root' ? ['fit'] : []),
         ];
-        let engine: EngineRecipe | undefined;
-        if (named !== undefined) {
+        let engine: EngineRecipe | undefined,
+          mindmap: string | undefined,
+          orgchart: ModelLayout['orgchart'];
+        if (named === undefined && args[1]?.value === 'orgchart' && !args[1].quoted) {
+          // An org chart places its own tree from the top down; see `src/dsl/orgchart.ts`.
+          count(2);
+          allow([
+            'root',
+            'leaves',
+            'min-width',
+            'min-height',
+            ...(scope === 'root' ? ['fit'] : []),
+          ]);
+          assert(
+            attrs.has('root'),
+            `An org chart needs its top person: layout ${scope} orgchart root=<node id>.`,
+          );
+          const root = id(attrs.get('root'));
+          orgchart = { root, leaves: choice('leaves', 'auto', ORG_LEAVES) };
+          engine = { algorithm: 'tree', params: { rootId: root } };
+        } else if (named === undefined && args[1]?.value === 'mindmap' && !args[1].quoted) {
+          // A mind map is the tree engine with its root in the middle; see `src/dsl/mindmap.ts`.
+          count(2);
+          allow(['root', ...common]);
+          assert(
+            attrs.has('root'),
+            `A mind map needs its center topic: layout ${scope} mindmap root=<node id>.`,
+          );
+          mindmap = id(attrs.get('root'));
+          engine = { algorithm: 'tree', params: { rootId: mindmap } };
+        } else if (named !== undefined) {
           count(1);
           assert(
             ENGINES.includes(named),
@@ -1142,20 +1326,29 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
           count(2);
           const recipe = args[1]?.value;
           allow(
-            recipe === 'cells'
-              ? ['columns', 'unit', 'unit-width', 'ruler', ...common]
-              : [
-                  'gap',
-                  ...(recipe === 'flow' ? ['fold'] : []),
-                  ...(recipe === 'sequence' ? ['activations'] : []),
-                  ...common,
-                ],
+            recipe === 'table'
+              ? common.filter(k => k !== 'direction')
+              : recipe === 'cells'
+                ? ['columns', 'unit', 'unit-width', 'ruler', ...common]
+                : [
+                    'gap',
+                    ...(recipe === 'flow' ? ['fold'] : []),
+                    ...(recipe === 'sequence' ? ['activations'] : []),
+                    ...(recipe === 'timeline'
+                      ? ['today', 'zoom', 'width', 'scale', 'headers']
+                      : []),
+                    ...common,
+                  ],
           );
         }
-        const algorithm = (named ? 'flow' : args[1]?.value) as Algorithm;
+        // `table` is one column of cells, each a database row.
+        const table = !named && args[1]?.value === 'table',
+          algorithm = (
+            named || mindmap || orgchart ? 'flow' : table ? 'cells' : args[1]?.value
+          ) as Algorithm;
         assert(
-          ['flow', 'row', 'column', 'lanes', 'sequence', 'cells'].includes(algorithm),
-          `The ${algorithm} recipe is not supported; use flow, row, column, lanes, sequence or cells, or engine=.`,
+          ['flow', 'row', 'column', 'lanes', 'sequence', 'cells', 'timeline'].includes(algorithm),
+          `The ${algorithm} recipe is not supported; use flow, row, column, lanes, sequence, timeline, cells, table, mindmap or orgchart, or engine=.`,
         );
         assert(
           !['lanes', 'sequence'].includes(algorithm) || scope === 'root',
@@ -1163,18 +1356,28 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
         );
         assert(
           algorithm !== 'cells' || scope !== 'root',
-          'Cells lay out a group; give the cells a group and use layout <group> cells.',
+          `${table ? 'A table lays out a group; write layout <group> table.' : 'Cells lay out a group; give the cells a group and use layout <group> cells.'}`,
         );
         m.layouts.push({
           scope,
           algorithm,
           ...(engine ? { engine } : {}),
-          direction: choice('direction', 'auto', ['auto', 'right', 'down'] as const),
-          fold: named ? 'auto' : choice('fold', 'auto', ['auto', 'never'] as const),
+          ...(mindmap ? { mindmap } : {}),
+          ...(orgchart ? { orgchart } : {}),
+          direction:
+            table || orgchart
+              ? 'down'
+              : choice('direction', 'auto', ['auto', 'right', 'down'] as const),
+          ...(table ? { table: true as const, columns: 1 } : {}),
+          fold:
+            named || mindmap || orgchart
+              ? 'auto'
+              : choice('fold', 'auto', ['auto', 'never'] as const),
           ...(attrs.has('fit') ? { fit: choice('fit', 'slide', Object.keys(FITS) as Fit[]) } : {}),
           ...(choice('activations', 'off', ['on', 'off'] as const) === 'on'
             ? { activations: true as const }
             : {}),
+          ...(algorithm === 'timeline' ? { timeline: readTimelineOptions(attrs, fail) } : {}),
           ...(attrs.has('columns') ? { columns: num('columns', 1, 1, 512) } : {}),
           ...(attrs.has('unit')
             ? {
@@ -1235,20 +1438,29 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
         if (args[0]?.value === 'line' && !args[0].quoted) {
           // `legend line dashed "meaning"`: a short connection in that style, then its meaning.
           count(3);
-          allow([]);
+          allow(['head', 'tail']);
           const style = args[1].value as LegendLine;
           assert(
             !args[1].quoted && LEGEND_LINES.includes(style),
             `Expected legend line ${LEGEND_LINES.join('|')} "meaning".`,
           );
-          once(`legend:line:${style}`);
+          once(
+            `legend:line:${style}:${choice('head', 'none', MARKERS)}:${choice('tail', 'none', MARKERS)}`,
+          );
           assert(text(args[2]).trim(), 'A legend entry needs its meaning in quotes.');
-          (m.appearance.legend ??= []).push({ line: style, label: text(args[2]) });
+          const head = choice('head', 'none', MARKERS),
+            tail = choice('tail', 'none', MARKERS);
+          (m.appearance.legend ??= []).push({
+            line: style,
+            label: text(args[2]),
+            ...(head !== 'none' ? { head } : {}),
+            ...(tail !== 'none' ? { tail } : {}),
+          });
           m.legendLines.push(line);
           break;
         }
         count(2);
-        allow(['shade']);
+        allow(['shade', 'icon']);
         const family = args[0].value;
         assert(
           !args[0].quoted && FAMILY.test(family) && family !== 'auto',
@@ -1261,6 +1473,7 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
           family,
           label: text(args[1]),
           ...(shade !== undefined ? { shade } : {}),
+          ...iconOf(),
         });
         m.legendLines.push(line);
         break;
@@ -1514,9 +1727,104 @@ export function parseModel(source: string | SourceDoc, files?: CodeFiles): Model
   }
 
   if (m.objects.length > 500) throw new DslError('Limit: 500 nodes and groups.');
+  addRowEdges(m);
   if (m.edges.length > 1200) throw new DslError('Limit: 1,200 edges.');
+  // A timeline's bands draw as headings in its gutter, not as frames, so they are never scopes.
+  for (const l of m.layouts)
+    if (l.algorithm === 'timeline')
+      for (const o of m.objects) if (o.type === 'group' && o.parent === l.scope) o.frame = 'none';
   validateReferences(m);
   return m;
+}
+
+/**
+ * A body row's `-> table.column` draws a line from the row to the one it names: many rows here
+ * to one there. Its id is the row's id and `.fk`, since a node and an edge never share an id.
+ * A written `edge` between the same two rows, either way round, replaces it.
+ */
+function addRowEdges(m: Model) {
+  const by = new Map(m.objects.map(o => [o.id, o])),
+    edgeIds = new Map(m.edges.map(e => [e.id, e])),
+    written = new Map(
+      m.edges.flatMap(e => [
+        [`${e.source}\0${e.target}`, e] as const,
+        [`${e.target}\0${e.source}`, e] as const,
+      ]),
+    ),
+    sequence = m.layouts.some(l => l.scope === 'root' && l.algorithm === 'sequence');
+  for (const o of m.objects) {
+    const ref = o.row?.ref;
+    if (!ref) continue;
+    const target = by.get(ref);
+    if (target?.type !== 'node')
+      throw new DslError(
+        `${o.id} refers to ${ref}, which is not ${target ? 'a row: it is a group' : 'a node'}. Name a row of a table: -> table.column.`,
+        o.line,
+      );
+    if (ref === o.id) throw new DslError(`${o.id} refers to itself.`, o.line);
+    // In a change diagram, an added or removed written edge means the `->` line is the other
+    // version's line: removed where the edge is added, added where it is removed.
+    const over = written.get(`${o.id}\0${ref}`),
+      swap =
+        over?.status === 'added' && o.status !== 'added'
+          ? 'removed'
+          : over?.status === 'removed' && o.status !== 'removed'
+            ? 'added'
+            : undefined;
+    if (over && (!swap || over.id === `${o.id}.fk`)) continue;
+    if (sequence)
+      throw new DslError(
+        `A sequence diagram draws its messages from edge lines. Remove -> ${ref} from ${o.id}, or write an edge.`,
+        o.line,
+      );
+    const id = `${o.id}.fk`;
+    if (edgeIds.has(id) || by.has(id))
+      throw new DslError(
+        `${o.id} draws a line to ${ref} with the id ${id}, which a ${by.has(id) ? 'node or group' : 'written edge'} already has. Rename that one.`,
+        o.line,
+      );
+    const e: ModelEdge = {
+      id,
+      source: o.id,
+      target: ref,
+      label: '',
+      dashed: false,
+      from: 'auto',
+      to: 'auto',
+      head: 'one',
+      tail: 'many',
+      ...(swap
+        ? { status: swap }
+        : o.status === 'added' || o.status === 'removed'
+          ? { status: o.status }
+          : {}),
+      inferred: true,
+      line: o.line,
+    };
+    m.edges.push(e);
+    edgeIds.set(id, e);
+    if (m.edges.length > 1200) throw new DslError('Limit: 1,200 edges.');
+  }
+}
+
+/**
+ * A line a mind map or org chart may use as a tree line: no `kind=`, ends, message or
+ * `constraint=false`. A label does not matter: a labeled branch or reporting line stays in the
+ * tree and draws its label on the line.
+ */
+export const treeLine = (e: ModelEdge) => !e.styled && !e.message && e.constraint !== false;
+
+/**
+ * The lines a mind map or org chart builds its tree from, by source. Labels play no part, so
+ * adding or removing one never moves a topic; a second line that must stay out of the tree says
+ * so with `kind=` or an end. Both layouts read their tree through this one function.
+ */
+export function treeCandidates(edges: ModelEdge[], inside: (id: string) => boolean) {
+  const out = new Map<string, ModelEdge[]>();
+  for (const e of edges)
+    if (treeLine(e) && inside(e.source) && inside(e.target))
+      out.set(e.source, [...(out.get(e.source) ?? []), e]);
+  return out;
 }
 
 /**
@@ -1718,7 +2026,7 @@ function validateReferences(m: Model) {
     }
   }
   // A portal stands for something outside the drawing, so it sits at the top level of a flow.
-  const rootRecipe = m.layouts.find(l => l.scope === 'root')?.algorithm ?? 'flow';
+  const portalRecipe = m.layouts.find(l => l.scope === 'root')?.algorithm ?? 'flow';
   for (const o of m.objects) {
     if (o.shape !== 'portal') continue;
     assert(
@@ -1727,8 +2035,8 @@ function validateReferences(m: Model) {
       o.line,
     );
     assert(
-      rootRecipe === 'flow' || rootRecipe === 'row' || rootRecipe === 'column',
-      `${o.id} is a portal, which a ${rootRecipe} diagram has no edge for; use another shape.`,
+      portalRecipe === 'flow' || portalRecipe === 'row' || portalRecipe === 'column',
+      `${o.id} is a portal, which a ${portalRecipe} diagram has no edge for; use another shape.`,
       o.line,
     );
   }
@@ -1743,6 +2051,92 @@ function validateReferences(m: Model) {
       );
       assert(!o.frame, `${o.id} is a lane, so it needs its frame; remove frame=.`, o.line);
     }
+  // Timelines: each member of a timeline scope is a dated row, a band (a group directly inside
+  // it) holds rows, and nothing in it is placed by hand. Everything else is an ordinary object.
+  const timelines = new Map(
+    m.layouts.filter(l => l.algorithm === 'timeline').map(l => [l.scope, l] as const),
+  );
+  const timelineOf = (id: string): string | undefined => {
+    const o = by.get(id);
+    if (!o) return;
+    if (timelines.has(o.parent)) return o.parent;
+    const band = by.get(o.parent);
+    if (band?.type === 'group' && timelines.has(band.parent)) return band.parent;
+  };
+  for (const o of m.objects) {
+    const scope = timelineOf(o.id);
+    if (o.type === 'group') {
+      if (!scope) continue;
+      assert(
+        timelines.has(o.parent) && !timelines.has(o.id),
+        `${o.id} sits in a band of timeline ${scope}; a band holds rows, not groups.`,
+        o.line,
+      );
+      assert(
+        m.objects.some(x => x.parent === o.id),
+        `Band ${o.id} has no rows, so it has nothing to draw. Put a row in=${o.id} or remove the band.`,
+        o.line,
+      );
+      continue;
+    }
+    if (!scope) {
+      assert(
+        !o.when,
+        o.when?.milestone
+          ? `Milestone ${o.id} needs a timeline: put it in= a group with layout <group> timeline.`
+          : `${o.id} has a date but sits in no timeline. Put it in= a group with layout <group> timeline, or remove at=, from= and to=.`,
+        o.line,
+      );
+      continue;
+    }
+    assert(
+      o.when,
+      `${o.id} is a row of timeline ${scope}, so it needs at=DATE, or from= and to=.`,
+      o.line,
+    );
+    assert(
+      !o.status && o.was === undefined,
+      `${o.id} is a timeline row; a row can't carry a change mark or was= yet.`,
+      o.line,
+    );
+    assert(
+      !o.when!.milestone || timelines.has(o.parent),
+      `Milestone ${o.id} crosses every band: put it in=${scope}, not in a band.`,
+      o.line,
+    );
+    checkWhen(o.when!, timelines.get(scope)!.timeline?.today, msg => {
+      throw new DslError(msg, o.line);
+    });
+  }
+  for (const e of m.edges)
+    assert(
+      !by.get(e.source)?.when?.milestone && !by.get(e.target)?.when?.milestone,
+      `${e.id} ends on a milestone, which is a rule, not a box. Connect a row instead.`,
+      e.line,
+    );
+  for (const h of m.hints) {
+    const row = [...('id' in h ? [h.id] : []), ...(h.type === 'align' ? h.ids : [])].find(id =>
+      timelineOf(id),
+    );
+    assert(
+      !row,
+      `${row} is a timeline row, placed by its dates; remove this ${h.type} line.`,
+      h.line,
+    );
+  }
+  if (timelines.size && m.appearance.compare)
+    assert(
+      false,
+      "A comparison can't show changes inside a timeline yet. Remove the compare line or the timeline.",
+      [...timelines.values()][0].line,
+    );
+  const rootRecipe = m.layouts.find(l => l.scope === 'root')?.algorithm;
+  if (timelines.size && (rootRecipe === 'lanes' || rootRecipe === 'sequence'))
+    assert(
+      false,
+      `A ${rootRecipe} diagram places every node itself, so it can't hold a timeline. Draw the timeline in its own file, or use a flow.`,
+      m.layouts.find(l => l.scope === 'root')!.line,
+    );
   // Sequence: participants and messages only.
   const sequence = m.layouts.some(l => l.scope === 'root' && l.algorithm === 'sequence');
   if (sequence)
@@ -1904,6 +2298,37 @@ function validateReferences(m: Model) {
     );
   });
   const edgeIds = new Set(m.edges.map(e => e.id));
+  // A table row and an edge never share an id: the Editor holds both in one set.
+  for (const e of m.edges)
+    assert(
+      !by.get(e.id)?.row,
+      `Edge ${e.id} has the id of a table row. Give the edge another id.`,
+      e.line,
+    );
+  // A sequence's participants and a timeline's rows have shapes of their own, not table rows.
+  // A lane is laid out by the lanes; a table goes inside one.
+  const lanes = m.layouts.some(l => l.scope === 'root' && l.algorithm === 'lanes');
+  for (const l of m.layouts)
+    assert(
+      !l.table || !lanes || by.get(l.scope)?.parent !== 'root',
+      `${l.scope} is a lane, and the lanes lay it out. Put the table in a group inside the lane.`,
+      l.line,
+    );
+  for (const l of m.layouts)
+    assert(
+      !l.orgchart || !lanes || by.get(l.scope)?.parent !== 'root',
+      `${l.scope} is a lane, and the lanes lay it out. Put the org chart in a group inside the lane.`,
+      l.line,
+    );
+  for (const l of m.layouts)
+    assert(
+      !l.table ||
+        !m.layouts.some(
+          r => r.scope === 'root' && (r.algorithm === 'sequence' || r.algorithm === 'timeline'),
+        ),
+      `A table can't sit in a ${m.layouts.find(r => r.scope === 'root')?.algorithm} diagram. Remove layout ${l.scope} table.`,
+      l.line,
+    );
   for (const s of m.appearance.states ?? []) {
     for (const x of s.ids) {
       const line = m.stateLines.get(`${s.id}:${x}`)!;
@@ -1960,9 +2385,36 @@ function validateReferences(m: Model) {
       exists(root, l.line);
       assert(by.get(root)!.type === 'node', `The tree root ${root} must be a node.`, l.line);
     }
+    // The root is one of the scope's own members: the layout places members, not their contents.
+    const top = l.mindmap ?? l.orgchart?.root,
+      what = l.mindmap ? "The mind map's root" : "The org chart's root";
+    if (top)
+      assert(
+        parentOf(top) === l.scope,
+        l.scope === 'root'
+          ? `${what} ${top} must be a top-level node: remove its in=.`
+          : `${what} ${top} must be a member of ${l.scope}: give it in=${l.scope}.`,
+        l.line,
+      );
   }
   for (const h of m.hints) {
-    if (h.type === 'order') {
+    // A timeline orders its bands, and a band its rows, by the model's own parents.
+    const timelineScope = (id: string) =>
+      m.layouts.some(l => l.algorithm === 'timeline' && l.scope === id);
+    const inTimeline =
+      h.type === 'order' &&
+      (timelineScope(h.scope) || timelineScope(by.get(h.scope)?.parent ?? ''));
+    if (h.type === 'order' && inTimeline) {
+      assert(new Set(h.ids).size === h.ids.length, 'Duplicate member in order.', h.line);
+      for (const id of h.ids) {
+        exists(id, h.line);
+        assert(
+          by.get(id)!.parent === h.scope,
+          `${id} is not a direct child of ${h.scope}.`,
+          h.line,
+        );
+      }
+    } else if (h.type === 'order') {
       scope(h.scope, h.line);
       framed(h.scope, h.line, 'layout');
       for (const id of h.ids) {

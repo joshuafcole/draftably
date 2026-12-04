@@ -12,7 +12,8 @@ import { NO_STATE, placeNotes } from '../model/note';
 import { covers, segments, segmentInside, shrink } from '../model/geometry';
 import { groupHeaderFor } from '../model/labels';
 import { groupTitleInk, labelBoxes, labelTextBoxes, titleLineBoxes } from '../model/label-hits';
-import { computeRoutes, type DrawnRoute } from '../model/routes';
+import { drawRoutes, routeResult, routeWork, type DrawnRoute } from '../model/routes';
+import { drawnRect } from '../model/ranges';
 import type { Diagram, Point, Rect } from '../model/types';
 import { compile, type Diagnostic, type Scene } from './compile';
 import { flowSideNotes } from './flow-sides';
@@ -108,7 +109,11 @@ export function findConflicts(
   // A soft or frameless group draws a tint (or nothing) that lines cross freely; `compile`
   // reports a tint over other objects as `soft-overlap`. Only boxes are checked here.
   const tinted = new Set(doc.graph.groups.filter(g => scene.byId.get(g.id)?.frame).map(g => g.id));
-  const boxes = [...rects].filter(([id]) => !tinted.has(id)).map(([id, r]) => ({ id, r }));
+  // A code node's outside range labels are not its box: lines run beside them in the label lane.
+  const nodes = new Map(doc.graph.nodes.map(n => [n.id, n]));
+  const boxes = [...rects]
+    .filter(([id]) => !tinted.has(id))
+    .map(([id, r]) => ({ id, r: nodes.has(id) ? drawnRect(nodes.get(id)!, scene.look, r) : r }));
   const leaves = boxes.filter(b => !groups.has(b.id));
   // A marker takes no room: its bar sits on a seam and runs past the cells on purpose.
   const solid = boxes.filter(b => scene.byId.get(b.id)?.shape !== 'marker');
@@ -286,10 +291,41 @@ export function findConflicts(
 }
 
 /** Project a compiled scene, route it as the CLI draws it, and report its conflicts. */
-export function sceneConflicts(scene: Scene): Diagnostic[] {
+/**
+ * Every note `draftably check` gives for a compiled scene, in its order: the compiler's notes,
+ * then `fileNotes` (link checks that need the file on disk), then drawing conflicts. The CLI and
+ * the runtime's `validate` (and so the service's check) both use this, so they cannot drift.
+ * `work` limits the routing (see `RoutingOptions.work`).
+ */
+export const checkNotes = (
+  scene: Scene,
+  fileNotes: Diagnostic[] = [],
+  work?: number,
+): Diagnostic[] => [...scene.diagnostics, ...fileNotes, ...sceneConflicts(scene, work)];
+
+/**
+ * The drawing's conflicts. When routing runs out of `work`, only the checks that need no lines
+ * (boxes on boxes, a box outside its group), and a note that the others did not finish.
+ */
+export function sceneConflicts(scene: Scene, work?: number): Diagnostic[] {
   const doc = projectScene(scene);
   const { vg, rects } = visibleRects(doc);
-  const { routes } = computeRoutes(doc, vg, rects, { previous: [] });
+  // Labels are placed only for lines routed in full: the line checks need both.
+  const { value: routes, end } = routeWork(work, () => {
+    const result = routeResult(doc, vg, rects, { previous: [] });
+    return result.report.unfinished ? null : drawRoutes(doc, vg, rects, result);
+  });
+  if (end !== 'full' || !routes)
+    return [
+      ...findConflicts(scene, doc, rects, []),
+      {
+        level: 'warning',
+        code: 'route-unfinished',
+        message:
+          'The checks that need the lines did not finish: routing stopped at its work limit. Box overlaps were checked; lines through boxes, label and note overlaps, and links against the flow were not. `draftably check` runs them all.',
+        ids: [],
+      },
+    ];
   return [
     ...findConflicts(scene, doc, rects, routes),
     ...noteConflicts(scene, doc, rects, routes),

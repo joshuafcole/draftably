@@ -1,10 +1,10 @@
 {
   "name": "@draftably/runtime",
-  "version": "0.6.0",
+  "version": "0.14.0",
   "private": false,
   "description": "Portable native Draftably SVG rendering, validation, and optional viewer.",
   "type": "module",
-  "license": "MIT",
+  "license": "FSL-1.1-MIT",
   "sideEffects": [
     "**/*.css",
     "./dist/element.js"
@@ -33,6 +33,10 @@
     "./graph": {
       "types": "./dist/types/src/graph-api/index.d.ts",
       "import": "./dist/graph.js"
+    },
+    "./route": {
+      "types": "./dist/types/src/graph-api/route-entry.d.ts",
+      "import": "./dist/route.js"
     },
     "./viewer.css": "./dist/viewer.css",
     "./host.css": "./dist/host.css",

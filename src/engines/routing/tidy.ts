@@ -1,9 +1,18 @@
+import { SHORT_STEP } from './tuning.ts';
 import type { Context } from './context.ts';
 import { standoffCost } from './cost.ts';
 import { center, clone, compress, distance, EPS, round, segments } from './geometry.ts';
 import { validPath } from './paths.ts';
 import { offsetKey, port, sideKey } from './ports.ts';
-import { centrePorts, ends, flat, tip, type Attempt } from './tidy-ports.ts';
+import {
+  clearPortCrossings,
+  centrePorts,
+  ends,
+  flat,
+  swapPorts,
+  tip,
+  type Attempt,
+} from './tidy-ports.ts';
 import { PORT_SLACK } from './tuning.ts';
 import type { Axis, End, Obstacle, Point, Route, RouteEdge, Side } from './types.ts';
 
@@ -78,6 +87,15 @@ export function tidy(ctx: Context) {
         return false;
       if (!validPath(r.points, e, r.fromSide, r.toSide, obsOf(e))) return false;
       if (steps(r.points) > steps(state.routes[i].points)) return false;
+      // An end at a code range stays level with the range's line.
+      const was = state.routes[i].points,
+        moved = (a: Point, b: Point) => Math.abs(a.x - b.x) > EPS || Math.abs(a.y - b.y) > EPS;
+      if (e.cfg.fromAt !== undefined && moved(r.points[0], was[0])) return false;
+      if (
+        (e.cfg.toAt !== undefined || e.cfg.toOffset !== undefined) &&
+        moved(r.points.at(-1)!, was.at(-1)!)
+      )
+        return false;
     }
     const m0 = metrics(state.routes),
       m1 = metrics(next);
@@ -111,6 +129,8 @@ export function tidy(ctx: Context) {
   };
 
   centrePorts(ctx, attempt);
+  swapPorts(ctx, attempt, true);
+  swapPorts(ctx, attempt);
 
   // Fans: edges leaving (or entering) one side turn on a shared line.
   const fans = new Map<string, number[]>();
@@ -144,7 +164,7 @@ export function tidy(ctx: Context) {
     }
   }
 
-  // Jogs: a step under 12px between two parallel runs straightens by sliding one run onto
+  // Jogs: a short step between two parallel runs straightens by sliding one run onto
   // the other's line. A run that ends at a port slides the port too, when its side has room
   // and no other port sits there.
   if (rawOptions.jogs !== false)
@@ -185,7 +205,7 @@ export function tidy(ctx: Context) {
       };
       const ps = state.routes[i].points;
       for (let k = 1; k < ps.length - 2; k++) {
-        if (distance(ps[k], ps[k + 1]) >= 12) continue;
+        if (distance(ps[k], ps[k + 1]) >= SHORT_STEP) continue;
         // The step runs along `axis`'s other coordinate; its neighbours run across it.
         const axis = Math.abs(ps[k].x - ps[k + 1].x) < EPS ? 'y' : 'x';
         const options = [
@@ -196,6 +216,7 @@ export function tidy(ctx: Context) {
       }
     }
 
+  clearPortCrossings(ctx, attempt);
   centrePorts(ctx, attempt);
 
   // Centre: an inner run between two sides (boxes or group borders) slides to the middle
@@ -275,6 +296,8 @@ export function tidy(ctx: Context) {
       if (Math.abs(gap - pitch) <= 1 || gap > 2.5 * pitch) continue;
       const target = round(prev.at + pitch),
         ps = clone(state.routes[run.i].points);
+      // An earlier move in this pass may have reshaped the route: a stale run is skipped.
+      if (run.k + 2 >= ps.length) continue;
       if (Math.abs(ps[run.k][axis] - run.at) > EPS || Math.abs(ps[run.k + 1][axis] - run.at) > EPS)
         continue;
       ps[run.k][axis] = target;

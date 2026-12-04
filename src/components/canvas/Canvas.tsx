@@ -7,8 +7,10 @@ import { BundleView } from '../scene/BundleView';
 import { GroupView } from '../scene/GroupView';
 import { NodeChrome, NodeView } from '../scene/NodeView';
 import { Lifelines, SequenceBackdrop } from '../scene/Lifelines';
+import { TimelineViews } from '../scene/TimelineView';
 import { replyPair } from '../../model/status';
 import { PositionMarks } from '../scene/PositionMarks';
+import { CodeEditor } from './CodeEditor';
 import { InlineEditor } from './InlineEditor';
 import { Overlay } from './Overlay';
 import { Frame } from './Frame';
@@ -116,6 +118,9 @@ export function Canvas(props: CanvasProps) {
   });
   const bundleById = createMemo(() => new Map(s.bundles().map(b => [b.id, b])));
 
+  const onTimeline = createMemo(
+    () => new Set((shown().layout.timelines ?? []).flatMap(t => t.ids)),
+  );
   // In a sequence, one selected message brings its call or its replies with it, and their bar.
   const paired = createMemo(() => {
     const only = s.singleSelection();
@@ -229,6 +234,7 @@ export function Canvas(props: CanvasProps) {
               )}
             </For>
           </g>
+          <TimelineViews doc={shown()} rect={id => s.sceneRects().get(id)} selected={isSelected} />
           <SequenceBackdrop doc={shown()} part="phases" />
           <Lifelines doc={s.doc} ids={s.nodeIds()} rect={id => s.sceneRects().get(id)} />
           <SequenceBackdrop doc={shown()} part="bars" />
@@ -282,7 +288,7 @@ export function Canvas(props: CanvasProps) {
             </For>
           </g>
           <g>
-            <For each={keep(s.nodeIds())}>
+            <For each={keep(s.nodeIds()).filter(id => !onTimeline().has(id))}>
               {id => (
                 <NodeView
                   doc={shown()}
@@ -368,6 +374,7 @@ export function Canvas(props: CanvasProps) {
         </div>
       </Show>
       <InlineEditor />
+      <CodeEditor />
       <StateBar />
       <ZoomControls />
       <TimelineDeck />

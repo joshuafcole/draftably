@@ -52,6 +52,6 @@ jobs:
     if: needs.release.outputs.published == 'true'
     permissions:
       contents: read
-      pages: write
-      id-token: write
     uses: ./.github/workflows/deploy.yml
+    # A called workflow gets no secrets unless the caller passes them (CLOUDFLARE_API_TOKEN).
+    secrets: inherit

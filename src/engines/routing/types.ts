@@ -33,15 +33,29 @@ export interface RouteEdgeInput {
   /** The edge's text. A labelled edge keeps the full port gap in a fan. */
   label?: string;
   cfg: EdgeLayout;
+  /** The layout supplied the waypoints. A blocked lane can use another path. */
+  autoLane?: boolean;
+  /** The code ranges it ends at (`node.range`): their labels block only their text for it. */
+  ranges?: string[];
 }
 
 export interface RouteInput {
   nodes: RouteNodeInput[];
   groups: RouteGroupInput[];
   edges: RouteEdgeInput[];
+  /** Title text drawn outside a group frame (a soft group's): every line keeps clear of it. */
+  titles?: Array<Rect & { id: string }>;
+  /**
+   * A code node's outside range labels, with no clearance: each blocks its leader and label
+   * (`x`…`h`). For a line that ends at that range (`id`), only the label text (`text`) blocks,
+   * so the line leaves along its leader but never turns back through its label.
+   */
+  marks?: Array<Rect & { id: string; text: Rect }>;
 }
 
 export interface Route {
+  /** The recovered route still follows a generated lane bend. */
+  retainedLane?: boolean;
   id: string;
   from: string;
   to: string;
@@ -80,9 +94,29 @@ export interface RoutingReport extends RouteMetrics {
   repaired?: number;
   nudged: number;
   tidied?: number;
+  /** Routes whose inner run moved to the middle of a gap between facing sides. */
+  centred?: number;
   edges: number;
   milliseconds: number;
   passes: number;
+  /**
+   * The routing ran out of its `work` budget. `lines`: in the first pass, so the lines routed
+   * after that found no search and run straight through what is in the way. `passes`: every line
+   * was routed, but the passes that reroute them stopped. Absent when routing finished.
+   */
+  unfinished?: 'lines' | 'passes';
+  /** The grid steps spent, at most `work`. Present only when `work` was set. */
+  spent?: number;
+}
+
+/**
+ * What routing may still spend, in grid steps, whether it has run out, and whether that was
+ * in the first pass (`lines`).
+ */
+export interface Work {
+  left: number;
+  out: boolean;
+  lines?: boolean;
 }
 
 export interface RoutingResult {
@@ -114,6 +148,17 @@ export interface RoutingOptions extends Partial<RoutingSettings> {
    * fold lane's waypoints) onto the next. On unless false.
    */
   jogs?: boolean;
+  /**
+   * The most grid steps routing may take: every grid cell a search lays out and every cell it
+   * visits counts one. It counts work, not time, so the same input always draws the same. When
+   * it runs out, routing stops searching and reports `unfinished`. No limit unless set.
+   */
+  work?: number;
+  /**
+   * When `work` runs out, return at once with the lines routed so far, for a caller that will
+   * not draw them (it routes again in quick mode, or checks only the boxes).
+   */
+  stopWhenOut?: boolean;
 }
 
 export type Axis = 'x' | 'y';

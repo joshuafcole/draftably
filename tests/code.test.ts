@@ -7,7 +7,8 @@ import { projectScene } from '../src/dsl/project';
 import { formatSource, parseModel, printSource, readSource } from '../src/dsl/syntax';
 import { translateEdit, UnsupportedEdit } from '../src/dsl/translate';
 import { resolveAppearance } from '../src/model/appearance';
-import { CODE_ADVANCE, CODE_PAD, codeLayout, type CodeBlock } from '../src/model/code';
+import { CODE_ADVANCE, CODE_PAD, CODE_TYPE, codeLayout, type CodeBlock } from '../src/model/code';
+import { pastedTable, tableLines, writeTable } from '../src/model/code-table';
 import { FACES } from '../src/model/fonts';
 import { clone } from '../src/model/geometry';
 import type { Diagram } from '../src/model/types';
@@ -67,7 +68,9 @@ describe('code node source', () => {
       /^Line 2: The body opened by <<SQL has no closing line/,
     );
     expect(() => parseModel('node c "C" shape=code')).toThrow(/A code node needs a body/);
-    expect(() => parseModel('node c "C" <<X\nx\nX')).toThrow(/Only a code node takes a body/);
+    expect(() => parseModel('node c "C" <<X\nx\nX')).toThrow(
+      /Only a code node or a group takes a body/,
+    );
     expect(() => parseModel('node c "C" lang=sql')).toThrow(/lang= belongs on a code node/);
     // A body on any other statement would swallow the lines after it.
     expect(() =>
@@ -123,6 +126,98 @@ describe('code layout', () => {
     expect(laid.more).toBe(30 - laid.rows.length);
     expect(laid.moreY + 17).toBeLessThanOrEqual(150);
     expect(laid.numberCols).toBe(3);
+  });
+});
+
+describe('code tables', () => {
+  it('finds columns from runs of spaces or blank positions, and right-aligns numbers', () => {
+    // Ragged gaps of two or more spaces.
+    expect(tableLines(['name  cat  count', 'apple   fruit   10', 'bread  bakery  4'])).toEqual([
+      'name   cat     count',
+      'apple  fruit      10',
+      'bread  bakery      4',
+    ]);
+    // Single spaces in a cell, aligned by hand: blank positions split the columns.
+    expect(tableLines(['city     pop', 'New York 8.3', 'Rome     2.8'])).toEqual([
+      'city      pop',
+      'New York  8.3',
+      'Rome      2.8',
+    ]);
+    // One column is no table: the text stays as it is.
+    expect(tableLines(['apples', 'kiwi'])).toEqual(['apples', 'kiwi']);
+  });
+
+  it('reads Markdown and psql pastes, drops a typed rule and keeps its alignment marks', () => {
+    // `:---` holds a number column left; units and NULL still count as numbers.
+    expect(
+      tableLines([
+        '| id | ms | note |',
+        '|:---|---:|------|',
+        '| 7 | 12ms | ok |',
+        '| 10 | NULL | x |',
+      ]),
+    ).toEqual(['id    ms  note', '7   12ms  ok', '10  NULL  x']);
+    expect(tableLines([' id | plan', '----+------', '  1 | pro', '  2 | free'])).toEqual([
+      'id  plan',
+      ' 1  pro',
+      ' 2  free',
+    ]);
+    // `:---:` centres; a psql row count stays as its own line, out of the columns.
+    expect(tableLines(['| a | b |', '|:-:|---|', '| x | 1 |', '| long | 2 |'])).toEqual([
+      ' a    b',
+      ' x    1',
+      'long  2',
+    ]);
+    expect(tableLines([' id | n', '----+---', '  1 | 5', '(1 row)'])).toEqual([
+      'id  n',
+      ' 1  5',
+      '(1 row)',
+    ]);
+    // The old workaround: dashes typed under the header.
+    expect(tableLines(['name   n', '-----  --', 'apple  10'])).toEqual(['name    n', 'apple  10']);
+  });
+
+  it('draws the rule in a gap under the header, clear of both rows', () => {
+    const lh = CODE_TYPE.lineHeight,
+      plain = codeLayout(block(['a  b', '1  2', '3  4']), 'q', look),
+      laid = codeLayout(block(['a  b', '1  2', '3  4'], { table: true }), 'q', look),
+      gap = laid.rows[1].y - laid.rows[0].y - lh;
+    expect(plain.rule).toBeUndefined();
+    expect(gap).toBeGreaterThan(0);
+    expect(laid.rule).toBe(laid.rows[0].y + lh + gap / 2);
+    expect(laid.rows[2].y - laid.rows[1].y).toBe(lh);
+    expect(laid.h).toBe(plain.h + gap);
+    // A box wider than its table: the rule stops at the table's last column.
+    const wide = codeLayout(block(['k  v', '1  2'], { table: true }), 'a long caption here', look);
+    expect(wide.ruleEnd).toBe(CODE_PAD.x + 4 * CODE_ADVANCE);
+    expect(wide.ruleEnd).toBeLessThan(wide.w - CODE_PAD.x);
+    // A box too short to show the header draws no rule.
+    expect(codeLayout(block(['a', 'b'], { table: true }), 'q', look, { height: 20 }).rule).toBe(
+      undefined,
+    );
+  });
+
+  it('keeps line numbers for ranges, and draws the rule in the SVG', () => {
+    const doc = projectScene(
+        checkSource(
+          [
+            'node df "Query result" shape=code table=on <<T',
+            'name    cat     count',
+            'apple   fruit   10',
+            'bread   bakery  4',
+            'T',
+            'range df.row lines=3',
+          ].join('\n'),
+        ),
+      ),
+      node = doc.graph.nodes.find(n => n.id === 'df')!;
+    expect(node.code!.lines).toEqual([
+      'name   cat     count',
+      'apple  fruit      10',
+      'bread  bakery      4',
+    ]);
+    expect(node.code!.ranges![0]).toMatchObject({ from: 2, to: 2 });
+    expect(renderSvg(doc)).toContain('class="code-rule"');
   });
 });
 
@@ -191,5 +286,97 @@ describe('code nodes in a diagram', () => {
       scene.byId.get('yaml')!.code!.lines,
     );
     expect(() => run(d => (d.styles.yaml.shape = 'box'))).toThrow(UnsupportedEdit);
+  });
+});
+
+describe('editing code tables', () => {
+  it('saves an edited body and the table setting to the source, and only those', () => {
+    const save = (
+      source: string,
+      edit: (code: CodeBlock, node: Diagram['graph']['nodes'][0]) => void,
+    ) => {
+      const scene = checkSource(source),
+        before = projectScene(scene),
+        after = clone(before),
+        node = after.graph.nodes[0];
+      edit(node.code!, node);
+      return printSource(
+        translateEdit({
+          source: readSource(source),
+          scene,
+          before,
+          after,
+          label: 'Edit',
+          selection: [],
+        }).source,
+      );
+    };
+    // A pasted table, turned on.
+    const pasted = writeTable(pastedTable('id\tms\n1\t12\n2\t7')!);
+    expect(
+      save('node q "Result" shape=code <<SQL\nid  ms\n1   12\nSQL\n', c => {
+        c.table = true;
+        c.body = pasted;
+      }),
+    ).toBe('node q "Result" shape=code table=on <<SQL\nid  ms\n 1  12\n 2   7\nSQL\n');
+    // Table off: the body the text box showed is written, though the drawn lines match it.
+    const md = 'node t shape=code table=on <<T\n|id|name|\n|---|---|\n|1|ana|\nT\n';
+    expect(
+      save(md, c => {
+        delete c.table;
+        c.body = ['id  name', ' 1  ana'];
+      }),
+    ).toBe('node t shape=code <<T\nid  name\n 1  ana\nT\n');
+    // A caption edit alone leaves the body, its tabs and the tab width as they are.
+    const tabbed = 'node c "a" shape=code tab=8 <<C\nx\n\ty\nC\n';
+    expect(save(tabbed, (_, n) => (n.title = 'b'))).toBe(tabbed.replace('"a"', '"b"'));
+    // A caption edit made while the file changed underneath never writes the old body back.
+    const older = 'node c "a" shape=code <<C\nold\nC\n',
+      scene = checkSource(older),
+      before = projectScene(scene),
+      after = clone(before);
+    after.graph.nodes[0].title = 'b';
+    const newer = 'node c "a" shape=code <<C\nnew\nC\n';
+    expect(
+      printSource(
+        translateEdit({
+          source: readSource(newer),
+          scene,
+          before,
+          after,
+          label: 'Edit',
+          selection: [],
+        }).source,
+      ),
+    ).toBe(newer.replace('"a"', '"b"'));
+    // A body edit over a heredoc changed in the file since is refused.
+    const bodyEdit = clone(before);
+    bodyEdit.graph.nodes[0].code = { ...bodyEdit.graph.nodes[0].code!, body: ['editor edit'] };
+    expect(() =>
+      translateEdit({
+        source: readSource(newer),
+        scene,
+        before,
+        after: bodyEdit,
+        label: 'Edit',
+        selection: [],
+      }),
+    ).toThrow(UnsupportedEdit);
+    // A file's lines are never written over.
+    const file = 'node f shape=code src="a.sql"\n',
+      fileScene = checkSource(file, { 'a.sql': { text: 'x\n' } }),
+      was = projectScene(fileScene),
+      edited = clone(was);
+    edited.graph.nodes[0].code = { ...edited.graph.nodes[0].code!, body: ['y'] };
+    expect(() =>
+      translateEdit({
+        source: readSource(file),
+        scene: fileScene,
+        before: was,
+        after: edited,
+        label: 'Edit',
+        selection: [],
+      }),
+    ).toThrow(UnsupportedEdit);
   });
 });

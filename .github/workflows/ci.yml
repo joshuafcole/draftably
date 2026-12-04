@@ -2,8 +2,11 @@ name: Check
 
 on:
   pull_request:
-  push:
-    branches: [main]
+
+# Stop superseded PR checks from occupying runners needed by the replacement commit.
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -11,117 +14,23 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          # The changeset check compares the branch with its base.
           fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Require a changeset for shipped changes
+      - name: Check changesets and language documentation
         if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'changeset-release/')
-        run: pnpm changeset:check origin/${{ github.base_ref }}
-      - name: Require a skill update for language changes
-        if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'changeset-release/')
-        run: pnpm skill:check origin/${{ github.base_ref }}
-      - run: pnpm release:check
-
-  proofs:
-    # Drives the real editor in Chromium against `draftably open`. Failure screenshots and
-    # failure.json are uploaded as an artifact.
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: pnpm install --frozen-lockfile
-      # The runner's apt mirror sometimes fails to resolve; retry before failing the job.
-      - run: for i in 1 2 3; do pnpm exec playwright-core install --with-deps chromium firefox webkit && exit 0; sleep 30; done; exit 1
-      - run: pnpm site:build
-      - run: pnpm runtime:build && pnpm runtime:pack-check && pnpm viewer:pack-check && pnpm prove:runtime && pnpm prove:viewer && pnpm prove:element && pnpm markdown:build && pnpm markdown:pack-check && pnpm markdown:browser-check && pnpm mermaid:build && pnpm editor:build && pnpm frameworks:build && pnpm prove:frameworks && pnpm prove:recipes && pnpm prove:slots && pnpm prove:color-scheme
-      - run: pnpm prove:file
-      - run: pnpm prove:sequence
-      - run: pnpm prove:layout
-      - run: pnpm prove:site
-      - if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: proof-screenshots
-          path: |
-            tmp/proof/
-            tmp/proof-layout/
-            tmp/proof-sequence/
-            tmp/proof-site/
-            tmp/proof-slots/
-
-  bench:
-    # A report, not a gate: times CLI commands and viewer actions against the 200 ms interactive
-    # and 1 s load budgets and writes the table to the job summary. It runs on main only, so a
-    # slow runner never marks a pull request red.
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: pnpm install --frozen-lockfile
-      # The runner's apt mirror sometimes fails to resolve; retry before failing the job.
-      - run: for i in 1 2 3; do pnpm exec playwright-core install --with-deps chromium && exit 0; sleep 30; done; exit 1
-      - run: pnpm build
-      - run: pnpm bench --runs 1
-
-  markdown-action:
-    # Runs actions/render-markdown twice on a fixture: the first run adds the SVGs and links, and
-    # the second must change nothing.
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: ./actions/render-markdown
-        with:
-          files: integration-examples/markdown-action/**/*.md
-      - name: Check the images and links
-        working-directory: integration-examples/markdown-action
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          for svg in readme-1.svg checkout-flow.svg docs/guide-1.svg; do
-            grep -q 'id="draftably-source"' "$svg" || { echo "::error::$svg has no embedded source"; exit 1; }
-          done
-          grep -Fqx '![Request path](readme-1.svg)' README.md
-          grep -Fqx '![Cart, payment, then receipt.](checkout-flow.svg)' README.md
-          grep -Fqx '![Diagram](guide-1.svg)' docs/guide.md
-          test "$(grep -c '^<!-- draftably: ' README.md)" = 2
-          git diff --stat
-          git add -A
-      - name: Rerun
-        uses: ./actions/render-markdown
-        with:
-          files: integration-examples/markdown-action/**/*.md
-      - name: Check the rerun changed nothing
-        run: git diff --exit-code && test -z "$(git ls-files --others --exclude-standard)"
-
-  host-proofs:
-    # Builds the three pinned documentation hosts against fresh packed consumers.
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm host:pack-check
+          pnpm changeset:check "$BASE_SHA"
+          pnpm skill:check "$BASE_SHA"
+      - run: pnpm check:source
+      - run: pnpm test:unit

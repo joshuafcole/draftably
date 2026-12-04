@@ -19,6 +19,8 @@
   src: url('../src/assets/fonts/jetbrains-mono-latin-500-normal.woff2') format('woff2');
 }
 
+/* Light and dark follow the OS. Dark takes the editor's dark theme (src/styles/app.css). Drawings
+   follow on their own: draw.ts renders them with colorScheme 'auto'. */
 :root {
   color-scheme: light;
   --bg: #f5f6f9;
@@ -28,15 +30,58 @@
   --line-strong: #c9cfda;
   --text: #15171f;
   --muted: #5b6070;
+  --subtle: #6a7082;
+  --faint: #a3a8b8;
   --accent: #6650d9;
   --accent-hover: #5741c9;
   --accent-soft: #efebfd;
+  --accent-ink: #ffffff;
+  --code: #eceef3;
+  --code-hover: #e4e7ee;
+  --tint: #15171f0f;
+  --mark: #ffe58a;
+  --ok: #2d7a5c;
+  --warn: #a2611a;
+  --amber: #8a6420;
+  --info: #2b5fa8;
   --danger: #b13c50;
+  --danger-soft: #fff7f8;
+  --danger-line: #ecc5cc;
   --font: 'Site Inter', Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mono: 'Site Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --radius: 6px;
   --page: 1240px;
   --gutter: 32px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #16171a;
+    --surface: #1f2024;
+    --canvas: #191a1e;
+    --line: #36373e;
+    --line-strong: #50515a;
+    --text: #e9e9e6;
+    --muted: #a5a6ad;
+    --subtle: #8e9099;
+    --faint: #6e7079;
+    --accent: #a898ff;
+    --accent-hover: #bbaeff;
+    --accent-soft: #2a2638;
+    --accent-ink: #15171f;
+    --code: #26272c;
+    --code-hover: #2c2d33;
+    --tint: #ffffff12;
+    --mark: #5c4a14;
+    --ok: #86d6b9;
+    --warn: #e8b673;
+    --amber: #e3c07a;
+    --info: #8ab4f0;
+    --danger: #ff95a5;
+    --danger-soft: #2e1f23;
+    --danger-line: #5a2f38;
+  }
 }
 
 * {
@@ -270,7 +315,7 @@ main {
 .button.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-ink);
 }
 
 .button.primary:hover {
@@ -287,7 +332,7 @@ main {
   padding: 0 12px;
   border: 0;
   border-radius: var(--radius);
-  background: #eceef3;
+  background: var(--code);
   color: var(--text);
   font: inherit;
   font-weight: 500;
@@ -299,7 +344,7 @@ main {
 }
 
 .copy:not(.button):hover {
-  background: #e4e7ee;
+  background: var(--code-hover);
 }
 
 .copy.button {
@@ -335,7 +380,7 @@ main {
 }
 
 .copy.is-copied .copy-icon {
-  stroke: #2d7a5c;
+  stroke: var(--ok);
   stroke-width: 1.8;
   animation: copied 220ms ease-out;
 }
@@ -462,7 +507,7 @@ main {
 }
 
 .live-source:focus-within {
-  background: #fdfcff;
+  background: var(--surface);
   box-shadow: inset 0 2px 0 var(--accent);
 }
 
@@ -480,7 +525,7 @@ main {
   display: flex;
   padding: 2px;
   border-radius: 6px;
-  background: #15171f0f;
+  background: var(--tint);
 }
 
 .live-output button {
@@ -678,7 +723,7 @@ main {
   padding: 3px 8px;
   border-radius: 5px;
   background: var(--text);
-  color: #fff;
+  color: var(--bg);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -727,14 +772,14 @@ main {
   left: 0;
   right: 0;
   height: 20px;
-  background: #6650d91a;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   box-shadow: inset 2px 0 0 var(--accent);
   animation: band-in 700ms ease-out;
 }
 
 @keyframes band-in {
   from {
-    background: #6650d940;
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
   }
 }
 
@@ -759,7 +804,7 @@ main {
   padding: 0 10px 0 14px;
   min-width: 42px;
   text-align: right;
-  color: #a3a8b8;
+  color: var(--faint);
   font: inherit;
   user-select: none;
 }
@@ -796,42 +841,42 @@ main {
 }
 
 .live-text::selection {
-  background: #6650d92e;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 /* .draft tokens (site/highlight.ts) */
 .tok-command {
-  color: #6650d9;
+  color: var(--accent);
 }
 .tok-mark {
   font-weight: 700;
 }
 /* Change marks match the diff drawing: added green, removed red, changed amber. */
 .tok-mark-added {
-  color: #2d7a5c;
+  color: var(--ok);
 }
 .tok-mark-removed {
-  color: #b13c50;
+  color: var(--danger);
 }
 .tok-mark-changed {
-  color: #a2611a;
+  color: var(--warn);
 }
 .tok-mark-context {
-  color: #6a7082;
+  color: var(--subtle);
 }
 .tok-string {
-  color: #2d7a5c;
+  color: var(--ok);
 }
 .tok-attr {
-  color: #8a6420;
+  color: var(--amber);
 }
 .tok-value,
 .tok-number {
-  color: #2b5fa8;
+  color: var(--info);
 }
 .tok-arrow,
 .tok-comment {
-  color: #6a7082;
+  color: var(--subtle);
 }
 
 .live-status {
@@ -883,7 +928,7 @@ main {
 }
 
 .point:hover {
-  background: #eef0f5;
+  background: var(--code);
 }
 
 .point.is-active {
@@ -1005,6 +1050,7 @@ main {
 
 .examples,
 .install,
+.hosted,
 .switch {
   max-width: var(--page);
   margin: 0 auto;
@@ -1107,8 +1153,17 @@ main {
 
 .install-cols {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 32px;
+}
+
+/* Three ways across the top; the two agent routes share the second row. */
+.install-cols > div {
+  grid-column: span 2;
+}
+
+.install-cols > div:nth-child(n + 4) {
+  grid-column: span 3;
 }
 
 .install-cols > div {
@@ -1116,24 +1171,28 @@ main {
   flex-direction: column;
 }
 
-.install h3 {
+.install h3,
+.hosted h3 {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
 }
 
-.install h3 + * {
+.install h3 + *,
+.hosted h3 + * {
   margin-top: 8px;
 }
 
-.install p {
+.install p,
+.hosted p {
   margin: 10px 0 0;
   color: var(--muted);
   font-size: 14px;
 }
 
 /* A long command wraps inside its button, so it never sets the column's width. */
-.install .copy {
+.install .copy,
+.hosted .copy {
   align-items: flex-start;
   width: 100%;
   height: auto;
@@ -1143,16 +1202,19 @@ main {
   line-height: 20px;
 }
 
-.install .copy code {
+.install .copy code,
+.hosted .copy code {
   white-space: normal;
   text-wrap: balance;
 }
 
-.install .copy-prompt {
+.install .copy-prompt,
+.hosted .copy-prompt {
   line-height: 20px;
 }
 
-.install .copy-icon {
+.install .copy-icon,
+.hosted .copy-icon {
   margin-top: 2px;
 }
 
@@ -1168,6 +1230,7 @@ main {
 }
 
 .install p code,
+.hosted p code,
 .switch p code {
   white-space: nowrap;
 }
@@ -1201,6 +1264,118 @@ main {
 .commands dd {
   margin: 0;
   color: var(--muted);
+}
+
+/* The hosted render service: two columns of routes, then pricing beside the free tools. */
+
+.hosted .hosted-lead {
+  max-width: 72ch;
+  margin: 0 0 28px;
+  color: var(--text);
+  font-size: 15px;
+  text-wrap: pretty;
+}
+
+.hosted-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px 48px;
+}
+
+.hosted-cols + .hosted-cols {
+  margin-top: 40px;
+}
+
+.hosted-cols > div {
+  min-width: 0;
+}
+
+.hosted .hosted-tag {
+  margin-top: 2px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.hosted .copy {
+  margin-top: 10px;
+}
+
+.hosted-code {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: #eceef3;
+  font: 500 12.5px / 19px var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hosted-code code {
+  font-size: inherit;
+}
+
+.hosted-url {
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.hosted-shot {
+  height: 240px;
+  margin-top: 10px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  /* The default theme's paper, so the drawing's own background meets the box without a seam. */
+  background: #f7f7f4;
+}
+
+.hosted-shot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.hosted .hosted-tools {
+  margin-top: 14px;
+  gap: 4px 16px;
+  font-size: 13.5px;
+}
+
+.hosted-prices {
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hosted-prices td:last-child,
+.hosted-prices th:last-child {
+  padding-right: 0;
+  text-align: right;
+}
+
+.hosted .hosted-note {
+  font-size: 13px;
+}
+
+.hosted-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.footer-legal {
+  width: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.footer-legal a {
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
 }
 
 /* Coming from Mermaid: the two routes and a comparison beside the user's own source, drawn. */
@@ -1338,6 +1513,25 @@ main {
   height: 100%;
 }
 
+/* Terms and Privacy */
+
+.legal {
+  width: 100%;
+  max-width: var(--page);
+  margin: 0 auto;
+  padding: 40px var(--gutter) 0;
+}
+
+.legal a {
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.legal a:hover {
+  color: var(--accent-hover);
+}
+
 /* Footer */
 
 .footer {
@@ -1397,6 +1591,19 @@ main {
 
   .install-cols {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .install-cols > div,
+  .install-cols > div:nth-child(n + 4) {
+    grid-column: auto;
+  }
+
+  .install-cols > div:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .hosted-cols {
+    grid-template-columns: 1fr;
   }
 
   .switch-body {
@@ -1653,7 +1860,7 @@ main {
 }
 
 .tool.is-done svg {
-  color: #2d7a5c;
+  color: var(--ok);
   animation: pop 260ms ease-out;
 }
 
@@ -1666,7 +1873,7 @@ main {
 .tool.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-ink);
 }
 
 .tool.primary:hover {
@@ -2177,7 +2384,7 @@ main {
 }
 
 mark {
-  background: #f7e3a6;
+  background: var(--mark);
   color: inherit;
   border-radius: 2px;
 }
@@ -2200,7 +2407,7 @@ mark {
 
 .play-hint {
   margin-left: auto;
-  color: #a3a8b8;
+  color: var(--faint);
   flex: none;
 }
 
@@ -2233,7 +2440,7 @@ mark {
   border: 0;
   border-radius: 4px;
   background: none;
-  color: #8a6420;
+  color: var(--amber);
   font: inherit;
   font-size: 12.5px;
   text-align: left;
@@ -2263,7 +2470,7 @@ mark {
   place-items: center;
   border: 2px dashed var(--accent);
   border-radius: 12px;
-  background: #f5f6f9e6;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
   color: var(--accent);
   font-size: 17px;
   font-weight: 700;
@@ -2401,7 +2608,7 @@ mark {
 }
 
 .play-status.is-warning {
-  color: #8a6420;
+  color: var(--amber);
 }
 
 .play-hint {
@@ -2500,7 +2707,7 @@ mark {
   /* The bar's content sits in the same frame as the body, so search lines up with the sidebar. */
   padding: 0 max(24px, calc((100% - var(--frame)) / 2 + 24px));
   border-bottom: 1px solid var(--line);
-  background: #fffffff2;
+  background: color-mix(in srgb, var(--surface) 95%, transparent);
   backdrop-filter: blur(8px);
 }
 
@@ -2755,7 +2962,7 @@ kbd {
 .doc-anchor::after {
   content: '#';
   margin-left: 8px;
-  color: #a3a8b8;
+  color: var(--faint);
   opacity: 0;
   transition: opacity 140ms;
 }
@@ -2990,7 +3197,7 @@ kbd {
 
 @keyframes copied {
   0% {
-    color: #2d7a5c;
+    color: var(--ok);
     transform: scale(1.12);
   }
   100% {
@@ -2999,11 +3206,549 @@ kbd {
 }
 
 ::highlight(search) {
-  background: #ffe58a;
+  background: var(--mark);
   color: inherit;
 }
 
 /* Live examples. They may run wider than the prose. */
+
+/* A ```agent-eval block: one task's drawings as a grid, arms down and formats across, all at
+   one size. The thumbnails sit on white, the paper every renderer drew them for. */
+.agent-eval {
+  margin: 18px 0 28px;
+}
+
+.ae-prompt {
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.ae-prompt summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ae-prompt p {
+  margin: 6px 0 0;
+  max-width: 72ch;
+}
+
+.ae-row {
+  display: grid;
+  grid-template-columns: 92px repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ae-head {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font: 600 12px var(--font);
+}
+
+.ae-head span {
+  display: flex;
+  flex-direction: column;
+}
+
+.ae-head .is-best {
+  color: var(--text);
+}
+
+.ae-head small,
+.ae-side h3 small {
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ae-arm {
+  align-self: center;
+  color: var(--text);
+  font: 600 12.5px/1.3 var(--font);
+}
+
+.ae-tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--muted);
+  font: 12px var(--font);
+  text-align: left;
+  cursor: zoom-in;
+  transition:
+    border-color 140ms,
+    box-shadow 140ms;
+}
+
+.ae-tile:hover {
+  border-color: var(--accent);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
+}
+
+.ae-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ae-tile.is-empty {
+  visibility: hidden;
+}
+
+.ae-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 132px;
+  padding: 8px;
+  background: var(--surface);
+}
+
+.ae-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.ae-fail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  color: var(--danger);
+  font-weight: 600;
+  text-align: center;
+}
+
+.ae-fail code {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface);
+  font: 500 11px var(--mono);
+  white-space: normal;
+}
+
+.ae-tile.is-failed .ae-thumb {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--surface),
+    var(--surface) 6px,
+    var(--danger-soft) 6px,
+    var(--danger-soft) 12px
+  );
+}
+
+.ae-cap {
+  padding: 5px 8px;
+  border-top: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ae-tool {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  .ae-head {
+    display: none;
+  }
+
+  .ae-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ae-arm {
+    grid-column: 1 / -1;
+    margin-top: 6px;
+  }
+
+  .ae-tool {
+    display: inline;
+    margin-right: 4px;
+    color: var(--text);
+    font-weight: 600;
+  }
+}
+
+/* The inspector: one drawing fitted to the window, its numbers and its source beside it. */
+.ae-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgb(15 18 30 / 0.55);
+}
+
+.ae-inspector {
+  display: flex;
+  flex-direction: column;
+  width: min(1400px, 100%);
+  height: min(900px, 100%);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.3);
+}
+
+.ae-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ae-tabs {
+  display: flex;
+  gap: 2px;
+}
+
+.ae-tabs button,
+.ae-close {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  font: 600 12.5px var(--font);
+  cursor: pointer;
+}
+
+.ae-tabs button:hover,
+.ae-close:hover {
+  color: var(--accent);
+}
+
+.ae-tabs button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ae-close {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.ae-close kbd,
+.ae-keys kbd {
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font: 11px var(--mono);
+}
+
+.ae-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  flex: 1;
+  min-height: 0;
+}
+
+.ae-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 20px;
+  background: var(--surface);
+}
+
+.ae-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.ae-stage-fail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  color: var(--danger);
+}
+
+.ae-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 14px 16px;
+  border-left: 1px solid var(--line);
+}
+
+.ae-side h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font-size: 18px;
+}
+
+.ae-sub {
+  margin: 2px 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.ae-side dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 14px;
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+
+.ae-side dt {
+  color: var(--muted);
+}
+
+.ae-side dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.ae-source-head {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  margin-bottom: 4px;
+  font-size: 12.5px;
+}
+
+.ae-source-head span {
+  margin-right: auto;
+  font-weight: 600;
+}
+
+.ae-source-head a {
+  color: var(--accent);
+}
+
+.ae-side pre {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  font: 11.5px/1.5 var(--mono);
+}
+
+.ae-keys {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-width: 800px) {
+  .ae-backdrop {
+    padding: 0;
+  }
+
+  .ae-inspector {
+    height: 100%;
+    border-radius: 0;
+  }
+
+  .ae-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 0.8fr);
+  }
+
+  .ae-side {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  .ae-keys {
+    display: none;
+  }
+}
+
+/* A ```mermaid compare block: Mermaid's source and drawing beside the imported .draft and its
+   drawing. Each pair shares a row, so the two sources and the two drawings line up. */
+.mermaid-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas:
+    'mh dh'
+    'mc dc'
+    'md dd'
+    'notes notes';
+  margin: 18px 0 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.mc-m-head {
+  grid-area: mh;
+}
+.mc-d-head {
+  grid-area: dh;
+}
+.mc-m-code {
+  grid-area: mc;
+}
+.mc-d-code {
+  grid-area: dc;
+}
+.mc-m-drawing {
+  grid-area: md;
+}
+.mc-d-drawing {
+  grid-area: dd;
+}
+.mc-notes {
+  grid-area: notes;
+}
+
+.mc-d-head,
+.mc-d-code,
+.mc-d-drawing {
+  border-left: 1px solid var(--line);
+}
+
+.mc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  font: 600 12px var(--mono);
+}
+
+.mc-sub {
+  margin-right: auto;
+  color: var(--muted);
+  font: 500 12px var(--font);
+}
+
+.mc-code {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  background: var(--surface);
+  font: 12.5px/1.6 var(--mono);
+}
+
+.mc-edit {
+  display: block;
+  font-variant-ligatures: none;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  resize: none;
+  color: var(--text);
+}
+
+.mc-edit:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent-soft);
+}
+
+.mc-drawing.is-stale .mc-svg {
+  opacity: 0.35;
+}
+
+.mc-error {
+  position: absolute;
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.mc-drawing {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  padding: 16px;
+  border-top: 1px solid var(--line);
+  background: var(--canvas);
+}
+
+.mc-svg {
+  max-width: 100%;
+}
+
+.mc-svg svg {
+  display: block;
+  max-width: 100%;
+  /* A tall top-down flow would otherwise fill the screen; both sides cap at one height. */
+  max-height: 420px;
+  width: auto;
+  height: auto;
+}
+
+/* Mermaid's SVG has only width="100%", so auto width would collapse it. */
+.mc-m-drawing .mc-svg,
+.mc-m-drawing .mc-svg svg {
+  width: 100%;
+}
+
+.mc-wait {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mc-notes {
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mc-notes p {
+  margin: 0;
+}
+
+.mc-notes ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.mc-notes .is-error {
+  color: var(--danger);
+}
+
+@media (max-width: 760px) {
+  .mermaid-compare {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'mh' 'mc' 'md' 'dh' 'dc' 'dd' 'notes';
+  }
+
+  .mc-d-head,
+  .mc-d-code,
+  .mc-d-drawing {
+    border-left: 0;
+  }
+
+  .mc-d-head {
+    border-top: 1px solid var(--line-strong);
+  }
+}
 
 .doc-example {
   margin: 18px 0 24px;
@@ -3074,7 +3819,7 @@ kbd {
 }
 
 .doc-example-label span {
-  color: #6a7082;
+  color: var(--subtle);
   font-family: var(--font);
 }
 
@@ -3116,7 +3861,7 @@ kbd {
   margin: 0;
   padding: 0 10px 0 12px;
   min-width: 38px;
-  color: #a3a8b8;
+  color: var(--faint);
   font: inherit;
   text-align: right;
   user-select: none;
@@ -3164,11 +3909,11 @@ kbd {
 }
 
 .doc-example-text::selection {
-  background: #6650d92e;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 .doc-example-source:focus-within {
-  background: #fdfcff;
+  background: var(--surface);
 }
 
 .doc-example-source:has(.doc-example-text:focus-visible:not([data-pointer])) {
@@ -3221,9 +3966,9 @@ kbd {
   bottom: 10px;
   margin: 0;
   padding: 6px 10px;
-  border: 1px solid #ecc5cc;
+  border: 1px solid var(--danger-line);
   border-radius: 6px;
-  background: #fff7f8;
+  background: var(--danger-soft);
   color: var(--danger);
   font-size: 12.5px;
   line-height: 1.4;
@@ -3326,8 +4071,8 @@ kbd {
 .zoom-notice {
   margin: 0;
   padding: 8px 16px;
-  border-bottom: 1px solid #ecc5cc;
-  background: #fff7f8;
+  border-bottom: 1px solid var(--danger-line);
+  background: var(--danger-soft);
   color: var(--danger);
   font-size: 13px;
   line-height: 1.4;
@@ -3535,7 +4280,7 @@ kbd {
 
 .search mark {
   border-radius: 2px;
-  background: #ffe58a;
+  background: var(--mark);
   color: inherit;
 }
 
@@ -3751,7 +4496,7 @@ kbd {
   display: block;
   max-width: 420px;
   padding: 12px 16px;
-  border: 1px solid #e7b9c1;
+  border: 1px solid var(--danger-line);
   border-radius: 8px;
   background: var(--surface);
   box-shadow: 0 10px 30px #25213b24;
@@ -3848,6 +4593,86 @@ kbd {
   .docs-search-button kbd {
     display: none;
   }
+}
+
+/* Mermaid or DOT text in the editor: one line that converts it, or undoes a convert. Compare
+   opens over the editor, so the source never moves. */
+.play-import {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 41px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--accent-soft);
+  font-size: 13px;
+}
+
+.play-import-text {
+  min-width: 0;
+  margin-right: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.play-import .tool {
+  height: 28px;
+  flex: none;
+}
+
+.play-editor-wrap {
+  display: contents;
+}
+
+.play-compare {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 8px;
+  z-index: 30;
+  /* Wider than a narrow source pane: it sits over the drawing, beside the result. */
+  width: max(calc(100% - 16px), min(640px, calc(100vw - 32px)));
+  max-height: min(560px, 70vh);
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.14);
+}
+
+.play-compare-label {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.play-compare-drawing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 120px;
+  margin-bottom: 10px;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.play-compare-drawing svg {
+  display: block;
+  max-width: 100%;
+  max-height: 300px;
+  height: auto;
+}
+
+.play-compare ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
 }
 
 /* After an example replaces custom work: name what was replaced and offer it back. */

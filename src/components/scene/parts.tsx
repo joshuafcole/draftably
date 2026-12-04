@@ -3,6 +3,8 @@ import type { ResolvedAppearance, Swatch } from '../../model/appearance';
 import {
   CODE_ADVANCE,
   CODE_TYPE,
+  captionBandPath,
+  CAPTION_TINT,
   codeLayout,
   codeRuns,
   columnX,
@@ -14,9 +16,10 @@ import {
 } from '../../model/code';
 import { detailInk } from '../../model/colors';
 import { codeColors, codeTokens, coloredRuns } from '../../model/highlight';
-import { BAND_OPACITY, rangeMarks } from '../../model/ranges';
+import { BAND_OPACITY, LEADER_DOT_R, rangeMarks } from '../../model/ranges';
 import { truncateText } from '../../model/fonts';
 import type { NodeLabel } from '../../model/labels';
+import { rowParts, type TableRow } from '../../model/table';
 import { markerMarkup } from '../../model/legend';
 import type { Rect } from '../../model/types';
 import { SceneGlyph } from '../Icon';
@@ -62,6 +65,73 @@ export function NodeTitle(props: {
         )}
       </For>
     </text>
+  );
+}
+
+/**
+ * A table row: a key glyph, the column name at the left and its type at the right in `muted`.
+ * The SVG renderer's `rowMarkup` draws the same parts.
+ */
+export function TableRowText(props: {
+  name: string;
+  row: TableRow;
+  w: number;
+  h: number;
+  look: ResolvedAppearance;
+  fill: string;
+  muted: string;
+  strike?: boolean;
+  fade?: number;
+}) {
+  const parts = () => rowParts(props.row, props.w, props.h, props.look),
+    t = () => props.look.title,
+    d = () => props.look.detail;
+  return (
+    <g class="table-row" pointer-events="none" fill-opacity={props.fade}>
+      <Show when={parts().glyph}>
+        {g => (
+          <path
+            d={g().d}
+            transform={`translate(${g().x},${g().y}) scale(${g().scale})`}
+            fill="none"
+            stroke={props.row.keys.includes('pk') ? props.fill : props.muted}
+            stroke-opacity={props.fade}
+            stroke-width={2.2}
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        )}
+      </Show>
+      <text
+        class="node-title"
+        x={parts().name.x}
+        y={parts().name.y}
+        font-size={String(t().size)}
+        font-weight={String(t().weight)}
+        font-family={t().family}
+        fill={props.fill}
+        text-decoration={props.strike ? 'line-through' : undefined}
+        dominant-baseline="central"
+      >
+        {props.name}
+      </text>
+      <Show when={parts().type}>
+        {type => (
+          <text
+            x={type().x}
+            y={type().y}
+            font-size={String(d().size)}
+            font-weight={String(d().weight)}
+            font-family={d().family}
+            fill={props.muted}
+            text-anchor="end"
+            dominant-baseline="central"
+          >
+            {type().text}
+          </text>
+        )}
+      </Show>
+    </g>
   );
 }
 
@@ -187,6 +257,8 @@ export function CodeBody(props: {
   h: number;
   look: ResolvedAppearance;
   swatch: Swatch;
+  /** The box's corner radius, so the caption tint follows its top corners. */
+  radius: number;
   strike?: boolean;
   fade?: number;
 }) {
@@ -207,13 +279,18 @@ export function CodeBody(props: {
       return band ? [{ ...band, fill: colors()[t.line as 'added'].fill }] : [];
     }),
   );
-  const ranges = createMemo(() =>
-    rangeMarks(props.code, laid(), props.look, props.w, props.swatch.fill),
-  );
+  const ranges = createMemo(() => rangeMarks(props.code, laid(), props.look, props.swatch.fill));
   const bandInk = (line: number) => {
     const t = tokens()?.[line]?.line;
     return t === 'added' || t === 'removed' ? colors()[t].ink : undefined;
   };
+  // A table's header line is muted, over any token colors; the rule under it separates it.
+  const runInk = (line: number, cls?: string) =>
+    laid().rule !== undefined && line === 0
+      ? muted()
+      : cls
+        ? colors().tokens[cls as keyof ReturnType<typeof colors>['tokens']]
+        : bandInk(line);
   const muted = () => detailInk(props.look, props.swatch),
     mid = CODE_TYPE.lineHeight / 2,
     font = {
@@ -223,8 +300,15 @@ export function CodeBody(props: {
     };
   return (
     <g class="code-body" pointer-events="none">
+      <Show when={laid().caption}>
+        <path
+          d={captionBandPath(0, 0, laid().frame, laid().caption, props.radius)}
+          fill={props.swatch.stroke}
+          fill-opacity={CAPTION_TINT}
+        />
+      </Show>
       <For each={bands()}>
-        {b => <rect x={1} y={b.y} width={props.w - 2} height={b.h} fill={b.fill} />}
+        {b => <rect x={1} y={b.y} width={laid().frame - 2} height={b.h} fill={b.fill} />}
       </For>
       <For each={ranges()}>
         {m => (
@@ -232,7 +316,7 @@ export function CodeBody(props: {
             <rect
               x={1}
               y={m.y}
-              width={props.w - 2}
+              width={laid().frame - 2}
               height={m.h}
               fill={m.band}
               fill-opacity={BAND_OPACITY}
@@ -253,7 +337,7 @@ export function CodeBody(props: {
         <line
           x1={0}
           y1={laid().caption}
-          x2={props.w}
+          x2={laid().frame}
           y2={laid().caption}
           stroke={props.swatch.stroke}
           stroke-width={1}
@@ -270,8 +354,20 @@ export function CodeBody(props: {
           fill-opacity={props.fade}
           text-decoration={props.strike ? 'line-through' : undefined}
         >
-          {truncateText(props.caption, props.w - 2 * laid().gutter, props.look.annotation)}
+          {truncateText(props.caption, laid().frame - 2 * laid().gutter, props.look.annotation)}
         </text>
+      </Show>
+      <Show when={laid().rule !== undefined}>
+        <line
+          class="code-rule"
+          x1={laid().left}
+          y1={laid().rule}
+          x2={laid().ruleEnd}
+          y2={laid().rule}
+          stroke={props.swatch.stroke}
+          stroke-width={1}
+          stroke-opacity={0.5}
+        />
       </Show>
       <Show when={props.code.numbers}>
         <text dominant-baseline="central" {...font} fill={muted()}>
@@ -304,7 +400,7 @@ export function CodeBody(props: {
                 <tspan
                   x={columnX(laid(), run.col)}
                   y={row.y + mid}
-                  fill={run.cls ? colors().tokens[run.cls] : bandInk(row.line)}
+                  fill={runInk(row.line, run.cls)}
                 >
                   {run.text}
                 </tspan>
@@ -321,14 +417,31 @@ export function CodeBody(props: {
       <For each={ranges().filter(m => m.tag)}>
         {m => (
           <g class="code-range-tag" opacity={m.opacity < 1 ? m.opacity : undefined}>
-            <rect
-              x={m.tag!.x}
-              y={m.tag!.y}
-              width={m.tag!.w}
-              height={m.tag!.h}
-              rx={3}
-              fill={m.band}
-            />
+            <Show
+              when={m.leader}
+              fallback={
+                <rect
+                  x={m.tag!.x}
+                  y={m.tag!.y}
+                  width={m.tag!.w}
+                  height={m.tag!.h}
+                  rx={3}
+                  fill={m.band}
+                />
+              }
+            >
+              {l => (
+                <>
+                  <path
+                    d={`M${l().x1},${l().y1}H${l().bend}V${l().y}H${l().x2}`}
+                    fill="none"
+                    stroke={m.bar}
+                    stroke-width={1.25}
+                  />
+                  <circle cx={l().x1} cy={l().y1} r={LEADER_DOT_R} fill={m.bar} />
+                </>
+              )}
+            </Show>
             <text
               x={m.tag!.x + m.tag!.w / 2}
               y={m.tag!.y + m.tag!.h / 2}
@@ -347,7 +460,7 @@ export function CodeBody(props: {
       <For each={laid().rows.filter(r => r.wraps)}>
         {row => (
           <path
-            d={wrapMarkPath(props.w - laid().gutter / 2, row.y)}
+            d={wrapMarkPath(laid().right + laid().gutter / 2, row.y)}
             fill="none"
             stroke={muted()}
             stroke-width={1.1}

@@ -1,8 +1,8 @@
 {
   "name": "@draftably/editor",
-  "version": "0.6.0",
+  "version": "0.14.0",
   "description": "The Draftably diagram editor: drag boxes and lines, and get the .draft source back.",
-  "license": "MIT",
+  "license": "FSL-1.1-MIT",
   "type": "module",
   "files": [
     "dist",

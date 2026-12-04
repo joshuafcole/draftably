@@ -21,7 +21,7 @@ export function repair(ctx: Context) {
   const { rawOptions, facingFans, s, near, rects, edges, state, metrics, total, far, syncOpen } =
     ctx;
   let repaired = 0;
-  if (!rawOptions.quick && facingFans && edges.length <= REPAIR_EDGES) {
+  if (!rawOptions.quick && facingFans && edges.length <= REPAIR_EDGES && !ctx.work.out) {
     // A repair buys its crossing with length or bends, never with a line that reads backwards:
     // into a box from below, out of or into a far side, or a U-turn (FEEL.md: never arrive from
     // below; a loop round the outside is worse than one crossing).

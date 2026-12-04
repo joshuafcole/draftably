@@ -6,7 +6,7 @@ export function FileBanner() {
   const s = useDiagramSession();
   const visible = () =>
     s.fileMode() &&
-    (!!s.sourceError() || !!s.conflictProposal() || ['offline', 'failed'].includes(s.fileStatus()));
+    (!!s.sourceError() || !!s.conflictProposal() || s.fileOffline() || s.fileStatus() === 'failed');
   return (
     <Show when={visible()}>
       <div class="file-banner" role="status">
@@ -50,6 +50,9 @@ export function FileBanner() {
             </span>
           </Match>
         </Switch>
+        <Show when={s.fileOffline() && s.fileStatus() !== 'offline'}>
+          <span class="file-banner-note">Lost contact with the file server.</span>
+        </Show>
       </div>
     </Show>
   );

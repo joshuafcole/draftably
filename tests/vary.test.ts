@@ -190,6 +190,24 @@ node b "Second part" in=req`,
     expect(improves(m(1800, 1000), m(900, 600), 'slide')).toBe(false);
   });
 
+  it('prefers straight lines and a much tighter drawing over a closer --fit shape', () => {
+    const m = (width: number, height: number, bends = 0, length = 600): Metrics => ({
+      width,
+      height,
+      crossings: 0,
+      bends,
+      length,
+      warnings: 0,
+      moved: 0,
+    });
+    // A chain that loses its dogleg turns tall: still better for a slide (#601).
+    expect(improves(m(392, 580, 0), m(918, 389, 2), 'slide')).toBe(true);
+    expect(improves(m(392, 580, 1), m(918, 389, 2), 'slide')).toBe(false);
+    // A fifth smaller with shorter lines, a little squarer (#592).
+    expect(improves(m(768, 744, 4, 618), m(921, 782, 4, 817), 'slide')).toBe(true);
+    expect(improves(m(768, 744, 4, 900), m(921, 782, 4, 817), 'slide')).toBe(false);
+  });
+
   it('searches around a variant while keeping its own edits', async () => {
     const shape = shapeOf(await compile(SOURCE));
     const pick = [
@@ -239,6 +257,64 @@ node b "Second part" in=req`,
     // `big` holds most of the drawing and `b` has its own layout line.
     expect(found.map(f => f.edits)).toEqual([
       [{ kind: 'group', id: 'a', attrs: { frame: 'soft' } }],
+    ]);
+  });
+
+  it('ranks a straight rightward flow first for a chain through groups (#601)', async () => {
+    const source = fs.readFileSync(
+      'docs/intent/diagram-quality/issues/i601-straight-chain/v0.draft',
+      'utf8',
+    );
+    const result = await vary(source, { fit: 'slide' });
+    const [v0, v1] = result.variants;
+    expect(v1.title).toBe('compound-flow right');
+    expect(result.recommended).toBe('v1');
+    expect(v1.metrics!.bends).toBe(0);
+    expect(v0.metrics!.bends).toBeGreaterThan(1);
+    expect(v1.metrics!.width).toBeLessThanOrEqual(v0.metrics!.width);
+  });
+
+  it('recommends the tighter compound flow for two groups feeding one (#592)', async () => {
+    const source = fs.readFileSync(
+      'docs/intent/diagram-quality/issues/i592-two-groups-feed/v0.draft',
+      'utf8',
+    );
+    const result = await vary(source, { fit: 'slide' });
+    const [v0, v1] = result.variants;
+    expect(result.recommended).toBe('v1');
+    expect(v1.edits).toEqual([
+      { kind: 'layout', scope: 'root', attrs: { engine: 'compound-flow', direction: null } },
+    ]);
+    expect(v1.metrics!.width).toBeLessThan(v0.metrics!.width);
+    expect(v1.metrics!.length).toBeLessThan(v0.metrics!.length);
+    expect(v1.metrics!.width * v1.metrics!.height).toBeLessThan(
+      v0.metrics!.width * v0.metrics!.height * 0.85,
+    );
+  });
+
+  it('offers cells for a group of boxes that no edge ends on', async () => {
+    const lines = [
+      'node a "Start"',
+      'group done "Done"',
+      'node k1 "One" in=done',
+      'node k2 "Two" in=done',
+      'node k3 "Three" in=done',
+      'group busy "Busy"',
+      'node b1 "One" in=busy',
+      'node b2 "Two" in=busy',
+      'node b3 "Three" in=busy',
+      'edge e1 a -> done',
+      'edge e2 a -> b1',
+      'layout done row gap=16',
+    ];
+    const found = (await auto(lines)).filter(f => f.edits[0].kind === 'layout');
+    // `busy` has an edge end in it, so only `done` packs.
+    expect(found.map(f => f.edits)).toEqual([
+      [{ kind: 'layout', scope: 'done', recipe: 'cells', attrs: { columns: '2' } }],
+    ]);
+    const { changes } = applyEdits(lines.join('\n'), found[0].edits);
+    expect(changes).toEqual([
+      { line: 12, before: 'layout done row gap=16', after: 'layout done cells columns=2' },
     ]);
   });
 

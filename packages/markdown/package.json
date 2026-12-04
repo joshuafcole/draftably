@@ -1,8 +1,8 @@
 {
   "name": "@draftably/markdown",
-  "version": "0.2.4",
+  "version": "0.5.3",
   "description": "Build static SVG diagram assets from Markdown draft fences.",
-  "license": "MIT",
+  "license": "FSL-1.1-MIT",
   "type": "module",
   "files": [
     "dist",

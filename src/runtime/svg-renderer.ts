@@ -21,8 +21,11 @@ import { noteMarkup, placeNotes } from '../model/note';
 import { detailInk, drawnSwatch, participantAccent } from '../model/colors';
 import { truncateText } from '../model/fonts';
 import { drawingBounds } from '../model/bounds';
+import { timelineOrigin, timelineSvg } from '../model/timeline';
 import {
   CODE_ADVANCE,
+  captionBandPath,
+  CAPTION_TINT,
   CODE_TYPE,
   codeLayout,
   codeRuns,
@@ -33,10 +36,20 @@ import {
   wrapMarkPath,
 } from '../model/code';
 import { codeColors, codeTokens, coloredRuns } from '../model/highlight';
-import { BAND_OPACITY, rangeMarks, type RangeMark } from '../model/ranges';
-import { cellsBandOf, isCell, isOpenCell, styleOf } from '../model/graph';
+import { BAND_OPACITY, LEADER_DOT_R, rangeMarks, type RangeMark } from '../model/ranges';
+import {
+  cellsBandOf,
+  isCell,
+  isOpenCell,
+  isTableRow,
+  shownTimelines,
+  styleOf,
+  timelineRoutes,
+} from '../model/graph';
 import { brokenRectPath } from '../model/geometry';
+import { rowParts, type TableRow } from '../model/table';
 import { ICONS } from '../model/icons';
+import { iconAt } from '../model/iconify';
 import {
   edgeLabelLines,
   edgeLabelType,
@@ -75,6 +88,7 @@ import type { Diagram, Rect } from '../model/types';
 import { visibleRects } from '../dsl/project';
 import { haloPieces, panelDrawn, surfaces, phaseOpacity, type Surface } from '../model/surface';
 import { LIFELINE, SOFT_PAD, SOFT_RADIUS, SOFT_TITLE } from '../dsl/frame';
+import { rectsOutline } from '../model/outline';
 
 const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -146,11 +160,37 @@ const writeHref = (opts: SvgOptions) =>
 /** Hover for links, which a browser applies to an SVG opened on its own. */
 const LINK_CSS =
   'a.link{cursor:pointer}a.link:hover .shape{stroke-width:2.4px}a.link:hover .link-mark{stroke-width:2px}';
+/** Code reads as typed: `==` stays two characters, never a programming ligature (#629). */
+const CODE_CSS = 'text.code-text{font-variant-ligatures:none}';
 
 /** A status's title marks: strike and ink fade, as attributes on a text element. */
 const strikeAttr = (p: StatusPaint) =>
   (p.strike ? ' text-decoration="line-through"' : '') +
   (p.inkFade ? ` fill-opacity="${p.inkFade}"` : '');
+
+/** A table row's key glyph, name and muted type, as the canvas's `TableRowText` draws them. */
+function rowMarkup(
+  name: string,
+  row: TableRow,
+  r: Rect,
+  look: ResolvedAppearance,
+  ink: string,
+  muted: string,
+  p: StatusPaint,
+) {
+  const parts = rowParts(row, r.w, r.h, look),
+    g = parts.glyph,
+    t = parts.type;
+  return (
+    (g
+      ? `<path d="${g.d}" transform="translate(${r.x + g.x},${r.y + g.y}) scale(${g.scale})" fill="none" stroke="${row.keys.includes('pk') ? ink : muted}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"${p.inkFade ? ` stroke-opacity="${p.inkFade}"` : ''}/>`
+      : '') +
+    `<text x="${r.x + parts.name.x}" y="${r.y + parts.name.y}" dominant-baseline="central" ${font(look.title)} fill="${ink}"${strikeAttr(p)}>${esc(name)}</text>` +
+    (t
+      ? `<text x="${r.x + t.x}" y="${r.y + t.y}" text-anchor="end" dominant-baseline="central" ${font(look.detail)} fill="${muted}"${p.inkFade ? ` fill-opacity="${p.inkFade}"` : ''}>${esc(t.text)}</text>`
+      : '')
+  );
+}
 
 /** The removed marker on a shape's top-right corner. */
 const cornerMarker = (p: StatusPaint, r: Rect, ink: string, canvas: string) =>
@@ -169,7 +209,7 @@ function outline(shape: string, r: Rect, radius: number, paint: string, ink = ''
     return `<ellipse cx="${r.x + r.w / 2}" cy="${r.y + r.h / 2}" rx="${r.w / 2}" ry="${r.h / 2}" ${paint}/>`;
   if (shape === 'text') return '';
   if (shape === 'marker')
-    return `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="2" fill="${ink}"/>`;
+    return `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="2" class="node-marker" fill="${ink}"/>`;
   if (shape === 'portal')
     return `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="${radius}" stroke-dasharray="${PORTAL_DASH}" ${paint}/>`;
   const rx = shape === 'pill' ? r.h / 2 : radius;
@@ -186,6 +226,7 @@ function codeMarkup(
   look: ResolvedAppearance,
   c: { fill: string; stroke: string; ink: string },
   p: StatusPaint,
+  radius: number,
 ) {
   const code = n.code!,
     laid = codeLayout(code, n.title, look, { width: r.w, height: r.h }),
@@ -194,21 +235,30 @@ function codeMarkup(
     tokens = codeTokens(code),
     colors = codeColors(look, c.fill, c.ink),
     out: string[] = [];
+  // The caption band takes a light tint of the stroke, so it reads apart from the code.
+  if (laid.caption)
+    out.push(
+      `<path d="${captionBandPath(r.x, r.y, laid.frame, laid.caption, radius)}" fill="${c.stroke}" fill-opacity="${CAPTION_TINT}"/>`,
+    );
   // Added and removed diff lines: a band behind every row of the line.
   tokens?.forEach((t, line) => {
     const band = (t.line === 'added' || t.line === 'removed') && lineBand(laid, line);
     if (band)
       out.push(
-        `<rect x="${r.x + 1}" y="${r.y + band.y}" width="${r.w - 2}" height="${band.h}" fill="${colors[t.line as 'added'].fill}"/>`,
+        `<rect x="${r.x + 1}" y="${r.y + band.y}" width="${laid.frame - 2}" height="${band.h}" fill="${colors[t.line as 'added'].fill}"/>`,
       );
   });
   // Named ranges: bands under the text and bars in the left margin; their tags go on top.
-  const marks = rangeMarks(code, laid, look, r.w, c.fill);
-  for (const m of marks) out.push(rangeMarkup(m, r));
+  const marks = rangeMarks(code, laid, look, c.fill);
+  for (const m of marks) out.push(rangeMarkup(m, r, laid.frame));
   if (laid.caption)
     out.push(
-      `<line x1="${r.x}" y1="${r.y + laid.caption}" x2="${r.x + r.w}" y2="${r.y + laid.caption}" stroke="${c.stroke}" stroke-width="1" stroke-opacity="0.5"/>`,
-      `<text x="${r.x + laid.gutter}" y="${r.y + laid.caption / 2}" dominant-baseline="central" ${font(look.annotation)} fill="${c.ink}"${strikeAttr(p)}>${esc(truncateText(n.title, r.w - 2 * laid.gutter, look.annotation))}</text>`,
+      `<line x1="${r.x}" y1="${r.y + laid.caption}" x2="${r.x + laid.frame}" y2="${r.y + laid.caption}" stroke="${c.stroke}" stroke-width="1" stroke-opacity="0.5"/>`,
+      `<text x="${r.x + laid.gutter}" y="${r.y + laid.caption / 2}" dominant-baseline="central" ${font(look.annotation)} fill="${c.ink}"${strikeAttr(p)}>${esc(truncateText(n.title, laid.frame - 2 * laid.gutter, look.annotation))}</text>`,
+    );
+  if (laid.rule !== undefined)
+    out.push(
+      `<line class="code-rule" x1="${r.x + laid.left}" y1="${r.y + laid.rule}" x2="${r.x + laid.ruleEnd!}" y2="${r.y + laid.rule}" stroke="${c.stroke}" stroke-width="1" stroke-opacity="0.5"/>`,
     );
   const spans: string[] = [],
     numbers: string[] = [];
@@ -220,16 +270,18 @@ function codeMarkup(
         `<tspan x="${r.x + laid.gutter + (laid.numberCols - number.length) * CODE_ADVANCE}" y="${y}">${number}</tspan>`,
       );
     const t = tokens?.[row.line],
-      bandInk = t?.line === 'added' || t?.line === 'removed' ? colors[t.line].ink : undefined;
+      bandInk = t?.line === 'added' || t?.line === 'removed' ? colors[t.line].ink : undefined,
+      // A table's header line is muted, over any token colors; the rule separates it.
+      head = laid.rule !== undefined && row.line === 0;
     for (const run of coloredRuns(row, codeRuns(row, code.lines[row.line]), t)) {
-      const ink = run.cls ? colors.tokens[run.cls] : bandInk;
+      const ink = head ? muted : run.cls ? colors.tokens[run.cls] : bandInk;
       spans.push(
         `<tspan x="${r.x + columnX(laid, run.col)}" y="${y}"${ink ? ` fill="${ink}"` : ''}>${esc(run.text)}</tspan>`,
       );
     }
     if (row.wraps)
       out.push(
-        `<path d="${wrapMarkPath(r.x + r.w - laid.gutter / 2, r.y + row.y)}" fill="none" stroke="${muted}" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>`,
+        `<path d="${wrapMarkPath(r.x + laid.right + laid.gutter / 2, r.y + row.y)}" fill="none" stroke="${muted}" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>`,
       );
   });
   if (laid.moreShown)
@@ -238,34 +290,38 @@ function codeMarkup(
     );
   if (numbers.length)
     out.push(
-      `<text dominant-baseline="central" ${font(CODE_TYPE)} fill="${muted}">${numbers.join('')}</text>`,
+      `<text class="code-text" dominant-baseline="central" ${font(CODE_TYPE)} fill="${muted}">${numbers.join('')}</text>`,
     );
   if (spans.length)
     out.push(
-      `<text dominant-baseline="central" ${font(CODE_TYPE)} fill="${c.ink}"${strikeAttr(p)}>${spans.join('')}</text>`,
+      `<text class="code-text" dominant-baseline="central" ${font(CODE_TYPE)} fill="${c.ink}"${strikeAttr(p)}>${spans.join('')}</text>`,
     );
   for (const m of marks) if (m.tag) out.push(tagMarkup(m, r, look));
   return out.join('');
 }
 
 /** A range's band and its bar in the left margin. */
-function rangeMarkup(m: RangeMark, r: Rect) {
+function rangeMarkup(m: RangeMark, r: Rect, frame: number) {
   const fade = m.opacity < 1 ? ` opacity="${m.opacity}"` : '';
   return (
     `<g class="code-range"${fade}>` +
-    `<rect x="${r.x + 1}" y="${r.y + m.y}" width="${r.w - 2}" height="${m.h}" fill="${m.band}" fill-opacity="${BAND_OPACITY}"/>` +
+    `<rect x="${r.x + 1}" y="${r.y + m.y}" width="${frame - 2}" height="${m.h}" fill="${m.band}" fill-opacity="${BAND_OPACITY}"/>` +
     `<line x1="${r.x + m.barX}" y1="${r.y + m.y}" x2="${r.x + m.barX}" y2="${r.y + m.y + m.h}" stroke="${m.bar}" stroke-width="${m.barW}"${m.dash ? ` stroke-dasharray="${m.dash}"` : ''}/>` +
     '</g>'
   );
 }
 
-/** A range's label: a tag in its band's color at the right margin. */
+/** A range's label: a tag in its band's color, outside on a leader or in the inside column. */
 function tagMarkup(m: RangeMark, r: Rect, look: ResolvedAppearance) {
   const t = m.tag!,
+    l = m.leader,
     fade = m.opacity < 1 ? ` opacity="${m.opacity}"` : '';
   return (
     `<g class="code-range-tag"${fade}>` +
-    `<rect x="${r.x + t.x}" y="${r.y + t.y}" width="${t.w}" height="${t.h}" rx="3" fill="${m.band}"/>` +
+    (l
+      ? `<path d="M${r.x + l.x1},${r.y + l.y1}H${r.x + l.bend}V${r.y + l.y}H${r.x + l.x2}" fill="none" stroke="${m.bar}" stroke-width="1.25"/>` +
+        `<circle cx="${r.x + l.x1}" cy="${r.y + l.y1}" r="${LEADER_DOT_R}" fill="${m.bar}"/>`
+      : `<rect x="${r.x + t.x}" y="${r.y + t.y}" width="${t.w}" height="${t.h}" rx="3" fill="${m.band}"/>`) +
     `<text x="${r.x + t.x + t.w / 2}" y="${r.y + t.y + t.h / 2}" text-anchor="middle" dominant-baseline="central" ${font(look.annotation)} fill="${t.ink}">${esc(t.text)}</text>` +
     '</g>'
   );
@@ -348,6 +404,9 @@ function sceneMarkup(
     routes = shared ? shared.filter(r => kept.has(r.id)) : routesOf(doc);
   const out = new SvgChunks(opts.maxOutputBytes),
     diff = isDiff(doc);
+  // Timeline rows draw as the timeline's marks, not as boxes.
+  const timelines = shownTimelines(doc),
+    onTimeline = new Set(timelines.flatMap(t => t.ids));
   const backdrop = sequenceBackdrop(doc, look);
   out.push(...backdrop.panel);
   for (const g of vg.groups) {
@@ -369,10 +428,10 @@ function sceneMarkup(
           g.href,
           [
             `<g data-id="${esc(g.id)}"${fade(p)}>`,
-            ...hull.map(
-              h =>
-                `<rect x="${r.x + h.x}" y="${r.y + h.y}" width="${h.w}" height="${h.h}" rx="${SOFT_RADIUS}" fill="${c.fill}"/>`,
-            ),
+            `<path d="${rectsOutline(
+              hull.map(h => ({ ...h, x: r.x + h.x, y: r.y + h.y })),
+              SOFT_RADIUS,
+            )}" fill="${c.fill}"/>`,
             `<text x="${r.x + hull[0].x + SOFT_TITLE.x}" y="${r.y + hull[0].y + SOFT_TITLE.y}" dominant-baseline="central" ${font(look.annotation)} fill="${c.ink}"${strikeAttr(p)}>${esc(truncateText(g.title, Math.max(40, hull[0].w - 2 * SOFT_PAD), look.annotation))}</text>`,
             '</g>',
           ],
@@ -390,7 +449,17 @@ function sceneMarkup(
           `<rect class="shape" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="${cells ? Math.min(4, look.radius) : Math.min(10, look.radius + 4)}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${p.width ?? 1}" stroke-opacity="${p.stroke ? 1 : 0.65}"${p.dash ? ` stroke-dasharray="${p.dash}"` : ''}/>`,
           cells
             ? ''
-            : `<svg x="${r.x + 12}" y="${r.y + band - 6.5}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="${c.ink}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${ICONS.group}</svg>`,
+            : g.icon
+              ? iconAt(
+                  doc.icons,
+                  g.icon,
+                  r.x + 11,
+                  r.y + band - 8,
+                  16,
+                  c.ink,
+                  `${opts.idPrefix ?? ''}icon-${g.id}`,
+                )
+              : `<svg x="${r.x + 12}" y="${r.y + band - 6.5}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="${c.ink}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${ICONS.group}</svg>`,
           ...cellsChromeMarkup(doc, look, g.id, r),
           ...title.map(
             (line, i) =>
@@ -413,6 +482,36 @@ function sceneMarkup(
         ],
         opts,
       ),
+    );
+  }
+  for (const t of timelines) {
+    const o = timelineOrigin(t, rects.get(t.scope));
+    out.push(
+      `<g transform="translate(${o.x},${o.y})">`,
+      timelineSvg(
+        look,
+        t,
+        // Bands first, rows over them: a click on a row reaches the row, elsewhere the band.
+        [
+          ...doc.graph.groups
+            .filter(g => (g.parentId ?? 'root') === t.scope && g.id !== t.scope)
+            .map(g => g.id),
+          ...t.ids,
+        ].flatMap(id => {
+          const r = rects.get(id);
+          return r && r.w > 1 ? [{ id, rect: { ...r, x: r.x - o.x, y: r.y - o.y } }] : [];
+        }),
+        // A row or band with href= links from its whole area, as a box links from its shape.
+        (id, markup) =>
+          linked(
+            [...doc.graph.nodes, ...doc.graph.groups].find(n => n.id === id)?.href,
+            [markup],
+            opts,
+          ).join(''),
+        // A timeline in a group draws on the group's fill, so its marks measure against that.
+        t.scope === 'root' ? look.canvas : drawnSwatch(doc, look, t.scope, 'group').fill,
+      ),
+      '</g>',
     );
   }
   // Phases go over the groups' column bands, faint enough that both read where they cross.
@@ -462,12 +561,12 @@ function sceneMarkup(
           'stroke',
         ),
       ),
-      `<path d="${route.path}" fill="none" stroke="${ink}" stroke-width="${p.width ? p.width - 0.5 : 1.4}" stroke-linecap="round" stroke-linejoin="round"${dash ? ` stroke-dasharray="${dash}"` : ''}${head === 'none' ? '' : ` marker-end="url(#${marker(head, ink)})"`}${tail === 'none' ? '' : ` marker-start="url(#${marker(tail, ink, true)})"`}/>`,
+      `<path d="${route.path}" class="edge-stroke" fill="none" stroke="${ink}" stroke-width="${p.width ? p.width - 0.5 : 1.4}" stroke-linecap="round" stroke-linejoin="round"${dash ? ` stroke-dasharray="${dash}"` : ''}${head === 'none' ? '' : ` marker-end="url(#${marker(head, ink)})"`}${tail === 'none' ? '' : ` marker-start="url(#${marker(tail, ink, true)})"`}/>`,
     );
     const l = route.label,
       message = doc.layout.edges[route.id]?.row !== undefined,
       type = edgeLabelType(look, message),
-      lines = edgeLabelLines(edge.label, look, message),
+      lines = edgeLabelLines(edge.label, look, message, l?.wrap),
       k = route.leader;
     if (k)
       out.push(
@@ -485,10 +584,15 @@ function sceneMarkup(
     out.push('</g>');
   }
   for (const n of vg.nodes) {
-    const r = rects.get(n.id)!,
+    if (onTimeline.has(n.id)) continue;
+    // A code node's layout box holds its outside label lane; the outline is the drawn box.
+    const full = rects.get(n.id)!,
+      r = n.code
+        ? { ...full, w: codeLayout(n.code, n.title, look, { width: full.w, height: full.h }).frame }
+        : full,
       style = styleOf(doc, n.id),
       c = drawnSwatch(doc, look, n.id, 'node'),
-      p = statusPaint(look, style.status, style.spot),
+      p = statusPaint(look, style.status, style.spot, style.role === 'vacant'),
       radius = isCell(doc, n.id) ? 0 : look.radius,
       label = nodeLabel(doc, n.id, n.title, r),
       inside = label.mode === 'center' && style.shape !== 'text',
@@ -518,15 +622,28 @@ function sceneMarkup(
             ? `<path d="${accentPath(r, radius)}" fill="${accent}"/>`
             : '',
           n.code
-            ? codeMarkup(n, r, look, c, p)
-            : `<text x="${r.x + label.x}" y="${r.y + label.y}" text-anchor="middle" dominant-baseline="central" ${font(look.title)} fill="${ink}"${strikeAttr(p)}>` +
-              label.lines
-                .map(
-                  (line, i) =>
-                    `<tspan x="${r.x + label.x}" y="${r.y + label.y + label.offsets[i]}"${line.detail ? ` ${detail}` : ''}>${esc(line.text)}</tspan>`,
-                )
-                .join('') +
-              '</text>',
+            ? codeMarkup(n, full, look, c, p, radius)
+            : isTableRow(doc, n.id) && n.row
+              ? rowMarkup(n.title, n.row, r, look, c.ink, detailInk(look, c), p)
+              : `<text x="${r.x + label.x}" y="${r.y + label.y}" text-anchor="middle" dominant-baseline="central" ${font(look.title)} fill="${ink}"${strikeAttr(p)}>` +
+                label.lines
+                  .map(
+                    (line, i) =>
+                      `<tspan x="${r.x + label.x}" y="${r.y + label.y + label.offsets[i]}"${line.detail ? ` ${detail}` : ''}>${esc(line.text)}</tspan>`,
+                  )
+                  .join('') +
+                '</text>',
+          n.icon && label.icon
+            ? iconAt(
+                doc.icons,
+                n.icon,
+                r.x + label.icon.x,
+                r.y + label.icon.y,
+                label.icon.size,
+                ink,
+                `${opts.idPrefix ?? ''}icon-${n.id}`,
+              )
+            : '',
           badge
             ? `<rect x="${r.x + r.w - bw + 6}" y="${r.y - bh / 2}" width="${bw}" height="${bh}" rx="${bh / 2}" fill="${c.stroke}"/>` +
               `<text x="${r.x + r.w - bw / 2 + 6}" y="${r.y}" text-anchor="middle" dominant-baseline="central" ${font(look.annotation)} fill="${look.canvas}">${esc(badge)}</text>`
@@ -563,6 +680,7 @@ function sceneMarkup(
   }
   return {
     markup: out.join('\n'),
+    nodeIds: vg.nodes.map(n => n.id),
     bounds: drawingBounds(doc, vg, rects, routes, FRAME_PAD),
     rects,
     routes,
@@ -623,13 +741,14 @@ function openSvg(
     // A sequence says itself in words when the host gives no description.
     description = opts.description ?? sequenceDescription(doc),
     css = LINK_CSS.replace(/a\.link/g, `#${prefix}-svg a.link`),
+    codeCss = `#${prefix}-svg ${CODE_CSS}`,
     out = new SvgChunks(opts.maxOutputBytes);
   out.push(
     `<svg xmlns="http://www.w3.org/2000/svg" id="${prefix}-svg" role="img" aria-labelledby="${prefix}-title${description ? ` ${prefix}-description` : ''}" viewBox="${x} ${y} ${w} ${h}" width="${w}" height="${h}" data-theme="${look.theme}">`,
     `<title id="${prefix}-title">${esc(opts.title ?? doc.title)}</title>`,
     description ? `<desc id="${prefix}-description">${esc(description)}</desc>` : '',
     opts.metadata ?? '',
-    `<defs><style${opts.styleNonce ? ` nonce="${esc(opts.styleNonce)}"` : ''}>${opts.fontCss ?? ''}${doc.graph.nodes.some(n => n.href) || doc.graph.groups.some(g => g.href) ? css : ''}</style>` +
+    `<defs><style${opts.styleNonce ? ` nonce="${esc(opts.styleNonce)}"` : ''}>${opts.fontCss ?? ''}${doc.graph.nodes.some(n => n.href) || doc.graph.groups.some(g => g.href) ? css : ''}${doc.graph.nodes.some(n => n.code) ? codeCss : ''}</style>` +
       markers +
       '</defs>',
     `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${look.canvas}"/>`,
@@ -696,13 +815,13 @@ function statesSvg(doc: Diagram, look: ResolvedAppearance, opts: SvgOptions): st
         `<line x1="${x0 + 40}" x2="${x0 + cols * cw - 40}" y1="${py}" y2="${py}" stroke="${look.muted}" stroke-opacity="0.35"/>`,
       );
     out.push(
-      `<g data-state="${esc(states[i].id)}" transform="translate(${col * cw},${row * ch + PANEL_LABEL})">`,
+      `<g data-state="${esc(states[i].id)}" transform="translate(${col * cw},${row * ch + PANEL_LABEL})" data-panel-nodes="${esc(JSON.stringify(scene.nodeIds))}" data-panel-edges="${esc(JSON.stringify([...scene.routes, ...timelineRoutes(docs[i], scene.rects)].map(r => r.id)))}">`,
       scene.markup,
       '</g>',
     );
   });
   out.push(footnoteMarkup(look, frame.foot, frame.foot.x, frame.foot.y, writeHref(opts)));
-  out.push(legendMarkup(look, frame.key, frame.legend.x, frame.legend.y));
+  out.push(legendMarkup(look, frame.key, frame.legend.x, frame.legend.y, doc.icons));
   out.push(noteMarkup(look, frame.notes, writeHref(opts)));
   out.push('</svg>\n');
   return out.join('\n');
@@ -768,7 +887,8 @@ export function renderSvg(doc: Diagram, opts: SvgOptions = {}): string {
   // share one box and every unchanged object lines up across them.
   const merged = compare ? routesOf(doc) : undefined,
     shared = merged ? [oldRoutes(doc, merged), merged] : [],
-    scenes = (compare ? [panelDoc(doc, 'before'), panelDoc(doc, 'after')] : [doc]).map((d, i) =>
+    panelDocs = compare ? [panelDoc(doc, 'before'), panelDoc(doc, 'after')] : [doc],
+    scenes = panelDocs.map((d, i) =>
       sceneMarkup(d, look, marker, opts, shared[i] ?? (compare ? undefined : opts.routes)),
     );
   const b = scenes.map(s => s.bounds).reduce(union),
@@ -845,11 +965,19 @@ export function renderSvg(doc: Diagram, opts: SvgOptions = {}): string {
             : `<line x1="${px - PANEL_GAP / 2}" x2="${px - PANEL_GAP / 2}" y1="${y0}" y2="${y0 + areaH}" stroke="${look.muted}" stroke-opacity="0.35"/>`,
         );
     }
-    out.push(`<g transform="translate(${dx},${dy})">`, scene.markup, '</g>');
+    const panelEdges = compare
+      ? ` data-panel-edges="${esc(JSON.stringify([...scene.routes, ...timelineRoutes(panelDocs[i], scene.rects)].map(r => r.id)))}"`
+      : '';
+    const panelNodes = ` data-panel-nodes="${esc(JSON.stringify(scene.nodeIds))}"`;
+    out.push(
+      `<g transform="translate(${dx},${dy})"${panelEdges}${panelNodes}>`,
+      scene.markup,
+      '</g>',
+    );
   });
   // The legend sits under the drawing, left-aligned with it, its rows wrapped to the frame.
   out.push(footnoteMarkup(look, frame.foot, frame.foot.x, frame.foot.y, writeHref(opts)));
-  out.push(legendMarkup(look, frame.key, frame.legend.x, frame.legend.y));
+  out.push(legendMarkup(look, frame.key, frame.legend.x, frame.legend.y, doc.icons));
   out.push(noteMarkup(look, frame.notes, writeHref(opts)));
   out.push('</svg>\n');
   return out.join('\n');

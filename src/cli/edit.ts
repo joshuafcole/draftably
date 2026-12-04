@@ -4,6 +4,7 @@
  * comments and unrelated lines are kept.
  */
 import {
+  settleTimelines,
   bare,
   declaration,
   edgeStatement,
@@ -64,8 +65,14 @@ export function setFields(source: string, target: string, fields: string[]) {
       );
     }
   }
-  return check(printSource(doc));
+  return check(printSource(settled(doc)));
 }
+
+/** Every CLI edit keeps the timeline rule, as editor edits do (`settleTimelines`). */
+const settled = <T extends Parameters<typeof settleTimelines>[0]>(doc: T) => (
+  settleTimelines(doc),
+  doc
+);
 
 /**
  * Remove nodes, groups or edges by id. A node takes its edges, refinements and `phase` and `state`
@@ -77,6 +84,11 @@ export function removeIds(source: string, ids: string[]) {
   for (const target of ids) {
     const { doc, s, id } = find(next, target);
     if (isEdge(s)) removeEdge(doc, id);
+    else if (s.body && s.command === 'group')
+      throw new DslError(
+        `${id} is a table: its rows live in its body. Remove its group line and body in the source.`,
+        s.line,
+      );
     else {
       const parent = getAttr(s, 'in');
       for (const member of statements(doc))
@@ -84,7 +96,7 @@ export function removeIds(source: string, ids: string[]) {
       removeWhere(doc, x => x === s);
       removeReferences(doc, id);
     }
-    next = printSource(doc);
+    next = printSource(settled(doc));
   }
   return check(next);
 }
@@ -95,7 +107,17 @@ export function removeIds(source: string, ids: string[]) {
  */
 export function renameId(source: string, from: string, to: string) {
   if (!ID.test(to)) throw new DslError(`${to} is not a valid id.`);
-  const { doc } = find(source, from);
+  const { doc, s: own } = find(source, from);
+  // A table's rows and every `->` to them spell its id inside a body, which this rename can't reach.
+  const model = parseModel(source);
+  if (
+    (own.command === 'group' && own.body) ||
+    model.objects.some(o => o.row?.ref === from || o.row?.ref?.startsWith(from + '.'))
+  )
+    throw new DslError(
+      `${from} is a table or a row a table's -> names. Rename it in the source, with its body and every -> to it.`,
+      own.line,
+    );
   if (declaration(doc, to) || edgeStatement(doc, to)) throw new DslError(`${to} is already used.`);
   for (const s of statements(doc)) {
     // Labels and other text are quoted; ids never are.
@@ -106,7 +128,7 @@ export function renameId(source: string, from: string, to: string) {
     if (context?.includes(from))
       setAttr(s, 'context', bare(context.map(x => (x === from ? to : x)).join(',')));
   }
-  return check(printSource(doc));
+  return check(printSource(settled(doc)));
 }
 
 /** The edited source, refused if it no longer parses. */

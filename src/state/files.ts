@@ -18,8 +18,10 @@ import {
   materializeSvg,
   serializeSvg,
   svgToPng,
+  pngScale,
   fileName,
 } from '../lib/svg-export';
+import { decodeStrip, withSourceStrip } from '../model/strip';
 import { embedPngSource, readImageSource, embedSvgSource } from '../model/embed';
 import { inlineSources } from '../dsl/inline-sources';
 import { exportHref } from './links';
@@ -42,6 +44,11 @@ export interface ExportLook {
   heading: boolean;
   /** Carry the open file's `.draft` source. */
   source: boolean;
+  /**
+   * Also draw the source as a faint strip of pixels below a PNG, which survives hosts that strip
+   * PNG metadata, as long as the image is not resized.
+   */
+  strip: boolean;
 }
 
 const LOOK_KEY = 'draftably-export-look';
@@ -50,6 +57,7 @@ const [exportLook, setLook] = createSignal<ExportLook>({
   transparent: false,
   heading: true,
   source: true,
+  strip: true,
   ...(() => {
     try {
       return JSON.parse(localStorage.getItem(LOOK_KEY) ?? '{}');
@@ -85,9 +93,13 @@ const SELECTION_MARGIN = 24;
  */
 export async function openImageSource(file: File) {
   if (!/\.(png|svg)$/i.test(file.name) && !/^image\/(png|svg\+xml)$/.test(file.type)) return false;
-  const source = await readImageSource(new Uint8Array(await file.arrayBuffer()));
+  const source =
+    (await readImageSource(new Uint8Array(await file.arrayBuffer()))) ??
+    (/svg/.test(file.type) || /\.svg$/i.test(file.name) ? null : await readStripSource(file));
   if (source === null) return false;
   await activeSession().settleSave();
+  // The image opens in place of the file, so a held or failed edit must be resolved first.
+  if (activeSession().leaveBlocked()) return true;
   // Named after the diagram's title, since a pasted image is just "image.png".
   const title = /^diagram\s+"([^"]*)"/m.exec(source)?.[1] ?? file.name.replace(/\.[^.]+$/, ''),
     name =
@@ -102,6 +114,19 @@ export async function openImageSource(file: File) {
   activeSession().fitView();
   toast('Opened the diagram in ' + (file.name || 'the pasted image'));
   return true;
+}
+
+/** The source in a PNG's pixel strip, for a host that dropped the metadata chunk; else null. */
+async function readStripSource(file: Blob) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(bitmap, 0, 0);
+    return (await decodeStrip(ctx.getImageData(0, 0, bitmap.width, bitmap.height))).source;
+  } catch {
+    return null;
+  }
 }
 
 /** The `<g>` that holds the active session's drawn diagram. */
@@ -141,9 +166,14 @@ export async function importText(text: string, name = '') {
 }
 
 /** Embed an image as a new shape, or replace the image in an existing one. */
-export async function insertImage(file: File, replaceId: string | null = null) {
+export async function insertImage(
+  file: File,
+  replaceId: string | null = null,
+  /** The caller already looked for draftably source in the image. */
+  probed = false,
+) {
   // A draftably export opens as the diagram it was drawn from.
-  if (!replaceId && (await openImageSource(file))) return;
+  if (!replaceId && !probed && (await openImageSource(file))) return;
   if (!IMAGE_TYPES.test(file.type))
     throw Error(
       'Use a PNG, JPEG, WebP, or GIF image. SVG files are imported only as editable diagrams.',
@@ -188,7 +218,7 @@ export async function insertImage(file: File, replaceId: string | null = null) {
 export async function openFile(file: File | undefined, replaceImageId: string | null = null) {
   if (!file) return;
   if (!replaceImageId && (await openImageSource(file))) return;
-  if (IMAGE_TYPES.test(file.type)) return insertImage(file, replaceImageId);
+  if (IMAGE_TYPES.test(file.type)) return insertImage(file, replaceImageId, !replaceImageId);
   if (file.size > 24 * 1024 * 1024) throw Error('Use a diagram smaller than 24 MB.');
   const text = await file.text();
   const detected = detectSource(text, { filename: file.name });
@@ -203,16 +233,19 @@ export async function openFile(file: File | undefined, replaceImageId: string | 
 
 let importRequest = 0;
 
+/** The open file has an edit that is not on disk: held, failed, or a Source draft not yet saved. */
+const importBlocked = () =>
+  activeSession().pendingEdit() ||
+  (activeSession().fileMode() &&
+    !activeSession().exampleMode() &&
+    (!!activeSession().sourceError() || activeSession().sourceDraft() !== null));
+
 /** Convert before switching files; failed or cancelled imports leave the current work in place. */
-export async function importForeignText(text: string, name = '') {
+export async function importForeignText(text: string, name = '', { reviewed = false } = {}) {
   const request = ++importRequest;
   activeSession().prepareForEdit();
   await activeSession().settleSave();
-  if (
-    activeSession().fileMode() &&
-    !activeSession().exampleMode() &&
-    activeSession().fileStatus() !== 'saved'
-  )
+  if (importBlocked())
     throw Error('Resolve the current file’s save status before importing another diagram.');
   const address = location.href;
   const original = activeSession().fileMode()
@@ -235,17 +268,14 @@ export async function importForeignText(text: string, name = '') {
         : activeSession().snapshot()) !== original
     )
       throw Error('The current diagram changed during import. Import again to continue.');
-    if (
-      activeSession().fileMode() &&
-      !activeSession().exampleMode() &&
-      activeSession().fileStatus() !== 'saved'
-    )
+    if (importBlocked())
       throw Error('Resolve the current file’s save status before importing another diagram.');
     const id = keepImportedSource(source);
     location.assign(`${location.pathname}?import=${encodeURIComponent(id)}`);
   };
+  // The paste dialog already showed the warnings beside its preview.
   const warnings = result.diagnostics.filter(item => item.severity === 'warning');
-  if (warnings.length) {
+  if (warnings.length && !reviewed) {
     confirmAction({
       title: 'Review import changes',
       message: warnings.map(item => item.message).join('\n'),
@@ -329,6 +359,7 @@ export function exportSvg(look = exportLook(), onlySelection = false): string {
     style.textContent = fontFaceCss(
       theme,
       activeSession().doc.graph.nodes.some(n => n.code),
+      !!activeSession().doc.layout.timelines?.length,
     );
     defs.append(style);
     svg.append(title, meta, defs);
@@ -349,7 +380,7 @@ export function exportSvg(look = exportLook(), onlySelection = false): string {
           footnoteMarkup(theme, frame.foot, frame.foot.x, frame.foot.y, href =>
             exportHref(activeSession(), href),
           ) +
-          legendMarkup(theme, frame.key, frame.legend.x, frame.legend.y);
+          legendMarkup(theme, frame.key, frame.legend.x, frame.legend.y, activeSession().doc.icons);
     if (markup) {
       const parsed = new DOMParser().parseFromString(
         `<svg xmlns="http://www.w3.org/2000/svg">${markup}</svg>`,
@@ -405,10 +436,41 @@ export async function exportPdf(paths: string[], opts: PdfOptions) {
 
 export type ExportFormat = 'json' | 'svg' | 'png';
 
-/** `svg` as a PNG at the look's scale, carrying the file's source when the look keeps it. */
+/** The width and height an SVG's root declares. */
+const svgDims = (svg: string) => {
+  const m = /<svg\b[^>]*?\swidth="([\d.]+)"[^>]*?\sheight="([\d.]+)"/.exec(svg);
+  return m ? { w: Number(m[1]), h: Number(m[2]) } : null;
+};
+
+/**
+ * The SVG a PNG export rasterizes, and the scale it rasterizes at: `svg` with the strip below it
+ * when the look carries source and the strip. The strip's modules are one image pixel at the
+ * scale the canvas really uses, and its rows can lower that scale for a drawing at the canvas
+ * limits, so the two settle together.
+ */
+export async function pngSvg(svg: string, look: ExportLook) {
+  const source = exportSource(look),
+    dims = svgDims(svg);
+  let scale = dims ? pngScale(dims.w, dims.h, look.scale) : look.scale;
+  if (source === undefined || !look.strip || !dims) return { svg, scale };
+  for (let i = 0; i < 8; i++) {
+    const drawn = await withSourceStrip(svg, source, scale),
+      grown = svgDims(drawn)!,
+      next = pngScale(grown.w, grown.h, look.scale);
+    if (next >= scale - 1e-12) return { svg: drawn, scale };
+    scale = next;
+  }
+  return { svg, scale };
+}
+
+/**
+ * `svg` as a PNG at the look's scale, carrying the file's source when the look keeps it: in a
+ * metadata chunk, and in a pixel strip below the drawing unless the look turns it off.
+ */
 async function pngOf(svg: string, look: ExportLook) {
-  const png = await svgToPng(svg, look.scale),
-    source = exportSource(look);
+  const source = exportSource(look),
+    raster = await pngSvg(svg, look);
+  const png = await svgToPng(raster.svg, raster.scale);
   if (source === undefined) return png;
   const bytes = await embedPngSource(new Uint8Array(await png.arrayBuffer()), source);
   return new Blob([bytes as BlobPart], { type: 'image/png' });
@@ -432,34 +494,13 @@ export async function exportDocument(
   toast(format.toUpperCase() + ' export created');
 }
 
-/** What Copy puts on the clipboard: every format at once, or one thing as text. */
+/** What Copy puts on the clipboard: a PNG image, or one thing as text. */
 export type CopyAs = 'image' | 'svg' | 'source' | 'link';
-
-/** Clipboard formats, richest first, with the word the toast uses for each. */
-const FORMATS: [string, string][] = [
-  ['image/png', 'PNG'],
-  ['image/svg+xml', 'SVG'],
-  ['web image/svg+xml', 'SVG'],
-  ['text/html', 'HTML'],
-  ['text/plain', 'text'],
-];
-
-const and = (words: string[]) =>
-  words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0];
-
-const blobText = (blob: Blob) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(Error('Could not read the image.'));
-    reader.readAsDataURL(blob);
-  });
 
 /**
  * Copy the diagram, or the selection when something is selected. `image` writes one clipboard item
- * with PNG, SVG, HTML and the SVG markup as text, so the app it is pasted into takes the format it
- * reads; a browser that refuses some of them gets the richest set it accepts, down to PNG alone.
- * The other kinds copy one thing as text.
+ * with PNG alone, so every app that pastes it gets the rendered picture and never SVG markup as
+ * text. The other kinds copy one thing as text; `svg` is the way to copy the markup.
  */
 export async function copyImage(kind: CopyAs = 'image', look = exportLook(), onlySelection = true) {
   activeSession().finishInlineEdit(true);
@@ -481,46 +522,16 @@ export async function copyImage(kind: CopyAs = 'image', look = exportLook(), onl
     await clip.writeText(svg);
     return toast(`Copied ${what || 'the diagram'} as SVG markup`);
   }
-  const png = pngOf(svg, look);
-  const [, w, h] = /width="(\d+)" height="(\d+)"/.exec(svg) ?? [];
-  const blobs: Record<string, Promise<Blob>> = {
-    'image/png': png,
-    'image/svg+xml': Promise.resolve(new Blob([svg], { type: 'image/svg+xml' })),
-    'web image/svg+xml': Promise.resolve(new Blob([svg], { type: 'image/svg+xml' })),
-    'text/html': png.then(
-      async b =>
-        new Blob(
-          [
-            `<img src="${await blobText(b)}" width="${w}" height="${h}" alt="${activeSession().doc.title.replace(/"/g, '&quot;')}">`,
-          ],
-          { type: 'text/html' },
-        ),
-    ),
-    'text/plain': Promise.resolve(new Blob([svg], { type: 'text/plain' })),
-  };
-  const supports = (type: string) =>
-    typeof ClipboardItem.supports !== 'function' || ClipboardItem.supports(type);
-  let failure: unknown;
-  for (const drop of [
-    [],
-    ['web image/svg+xml'],
-    ['image/svg+xml', 'web image/svg+xml'],
-    FORMATS.slice(1).map(f => f[0]),
-  ]) {
-    const types = FORMATS.map(f => f[0]).filter(t => supports(t) && !drop.includes(t));
-    try {
-      await clip.write([new ClipboardItem(Object.fromEntries(types.map(t => [t, blobs[t]])))]);
-      const words = [...new Set(FORMATS.filter(f => types.includes(f[0])).map(f => f[1]))];
-      return toast(`Copied ${what ? what + ' ' : ''}as ${and(words)}`);
-    } catch (error) {
-      failure = error;
-    }
+  try {
+    await clip.write([new ClipboardItem({ 'image/png': pngOf(svg, look) })]);
+  } catch (failure) {
+    throw failure instanceof Error && failure.name !== 'NotAllowedError'
+      ? failure
+      : Error(
+          'The browser blocked the clipboard. Allow clipboard access for this page and copy again.',
+        );
   }
-  throw failure instanceof Error && failure.name !== 'NotAllowedError'
-    ? failure
-    : Error(
-        'The browser blocked the clipboard. Allow clipboard access for this page and copy again.',
-      );
+  toast(`Copied ${what || 'the diagram'} as an image`);
 }
 
 /** Formats the export dialog makes. */

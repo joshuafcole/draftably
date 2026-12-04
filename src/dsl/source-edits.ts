@@ -24,10 +24,12 @@ export function statement(
   return { kind: 'statement', command, args, attrs, line: 0 };
 }
 
-/** The `node` or `group` declaration of an object. */
+/** The `node`, `group` or `milestone` declaration of an object. */
 export const declaration = (doc: SourceDoc, id: string) =>
   statements(doc).find(
-    s => (s.command === 'node' || s.command === 'group') && s.args[0]?.value === id,
+    s =>
+      (s.command === 'node' || s.command === 'group' || s.command === 'milestone') &&
+      s.args[0]?.value === id,
   );
 
 /** A statement that makes a connection: an `edge`, or a sequence's `action`. */
@@ -112,6 +114,12 @@ export function removeReferences(doc: SourceDoc, id: string) {
     if (s.command === 'layout' || s.command === 'order') return s.args[0]?.value === id;
     return false;
   });
+  // A layout that names the object as its root: a mind map with no center or an org chart with
+  // no top goes back to the default layout, and a tree engine picks its own root.
+  const rooted = (s: Statement) =>
+    s.command === 'layout' && s.attrs.some(([k, w]) => k === 'root' && w.value === id);
+  removeWhere(doc, s => rooted(s) && ['mindmap', 'orgchart'].includes(s.args[1]?.value ?? ''));
+  for (const s of statements(doc).filter(rooted)) s.attrs = s.attrs.filter(([k]) => k !== 'root');
   for (const s of statements(doc))
     if (s.command === 'order' || s.command === 'align')
       s.args = s.args.filter((w, i) => i === 0 || w.value !== id);
@@ -187,3 +195,49 @@ export function removeEdge(doc: SourceDoc, id: string) {
 
 export const num = (n: number) => bare(String(Math.round(n)));
 export { bare, quoted };
+
+/** Commands that place or size an object by hand. */
+const HAND_PLACED = new Set(['near', 'nudge', 'stay', 'pin', 'size', 'align']);
+
+/**
+ * The file side of the timeline rule (`holdTimelines` in model/graph.ts): a timeline places its
+ * rows, bands and milestones by date, so no position or size line may name one. Every editor and
+ * CLI edit passes through this before its source is checked, whichever writer added the line.
+ * Also removes a band an edit left with no rows, which a timeline cannot draw.
+ */
+export function settleTimelines(doc: SourceDoc) {
+  const timelines = new Set(
+    statements(doc)
+      .filter(s => s.command === 'layout' && s.args[1]?.value === 'timeline')
+      .map(s => s.args[0]?.value),
+  );
+  if (!timelines.size) return;
+  const parentOf = new Map(
+    statements(doc)
+      .filter(s => ['node', 'group', 'milestone'].includes(s.command))
+      .map(s => [s.args[0]?.value, s.attrs.find(([k]) => k === 'in')?.[1].value ?? 'root']),
+  );
+  const bands = new Set(
+    [...parentOf].filter(([id, p]) => timelines.has(p) && groupIds(doc).has(id)).map(([id]) => id),
+  );
+  const member = (id: string | undefined) =>
+    !!id &&
+    (timelines.has(parentOf.get(id) ?? '') || bands.has(parentOf.get(id) ?? '') || bands.has(id));
+  removeWhere(doc, s => {
+    if (!HAND_PLACED.has(s.command)) return false;
+    const ids = s.command === 'align' ? s.args.map(a => a.value) : [s.args[0]?.value];
+    return ids.some(member);
+  });
+  for (const band of bands)
+    if (![...parentOf.values()].includes(band)) {
+      removeWhere(doc, s => s === declaration(doc, band));
+      removeReferences(doc, band);
+    }
+}
+
+const groupIds = (doc: SourceDoc) =>
+  new Set(
+    statements(doc)
+      .filter(s => s.command === 'group')
+      .map(s => s.args[0]?.value),
+  );

@@ -33,7 +33,8 @@ Views and checkpoints are not supported yet.
 Write one statement per line. Indentation means nothing; containment comes from `in=`. Strings
 use JSON double quotes. Inside a string, write `\"` for a quote, `\\` for a backslash and `\n` for
 a line break: `node n "Says \"hi\""`. A bare quote inside a string is an error that names its
-column. IDs match `[A-Za-z_][A-Za-z0-9_.-]*` and must be unique across nodes
+column. `\\n` draws a backslash and an n, so `check` warns `literal-newline` on a label that holds
+it; change it to `\n` for a line break, or keep it when the label shows code. IDs match `[A-Za-z_][A-Za-z0-9_.-]*` and must be unique across nodes
 and groups. References may point to later lines.
 
 | Statement                           | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -42,11 +43,11 @@ and groups. References may point to later lines.
 | `compare "before" "after"`          | Draw the change marks as two aligned panels. `direction=auto\|right\|down`, `aspect=` (0.25–8). At most one. See [Side by side](#side-by-side).                                                                                                                                                                                                                                                                                                                                                                                           |
 | `was-order m2 m1`                   | The older message order of a sequence diagram. At most one. See [Side by side](#side-by-side).                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `subtitle "text"`                   | One short line under the title: the takeaway in about 10 words. At most one. A longer one wraps.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `node id "label"`                   | A shape. `in=group`, `color=`, `shade=`, `shape=box\|pill\|circle\|diamond\|text\|marker\|portal\|code`, `href=`, `count=`. A code node takes a `<<TAG` body or `src=`; see [Code](#code).                                                                                                                                                                                                                                                                                                                                                |
-| `group id "label"`                  | A container. `in=group`, `color=`, `shade=`, `frame=box\|soft\|none`, `fold=never`. See [Soft groups](#soft-groups).                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `node id "label"`                   | A shape. `in=group`, `color=`, `shade=`, `shape=box\|pill\|circle\|diamond\|text\|marker\|portal\|code`, `href=`, `count=`, `icon=`, `icon-pos=left\|top` ([Icons](#icons)), `role=assistant\|vacant` ([Org charts](#org-charts)). A code node takes a `<<TAG` body or `src=`; see [Code](#code).                                                                                                                                                                                                                                         |
+| `group id "label"`                  | A container. `in=group`, `color=`, `shade=`, `frame=box\|soft\|none`, `fold=never`, `icon=` in the title band. A `<<TAG` body lists its members, one per line; see [Database tables](#database-tables). See [Soft groups](#soft-groups).                                                                                                                                                                                                                                                                                                  |
 | `theme name`                        | The diagram's theme and diagram-wide overrides. See [Themes and colors](#themes-and-colors).                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `theme-color family`                | One shade of a color family. See [Themes and colors](#themes-and-colors).                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `legend family "meaning"`           | One entry of the key: a swatch of `family` (`shade=` optional; by default the shade its nodes draw) and what it means. `legend line dashed\|solid "meaning"` explains a line style. See [Legend](#legend).                                                                                                                                                                                                                                                                                                                                |
+| `legend family "meaning"`           | One entry of the key: a swatch of `family` (`shade=` optional; by default the shade its nodes draw), an optional `icon=`, and what it means. `legend line dashed\|solid "meaning"` explains a line style. See [Legend](#legend).                                                                                                                                                                                                                                                                                                          |
 | `note "text"`                       | A sentence on the diagram that never moves anything. `near=id side=below\|above\|left\|right` puts it beside an object or a sequence message; without `near` it sits under the subtitle and `check` warns `heading-prose`. `width=` (80–1200). `note id "text"` names it, `states=a,b` shows it only in those states, `leader=on` points it at its object. See [Notes](#notes).                                                                                                                                                           |
 | `range node.name lines=a-b "label"` | Names lines of a code node: a tinted band, a bar and a label. `match="pattern" span=n` instead of `lines=`, `color=`. See [Line ranges](#line-ranges).                                                                                                                                                                                                                                                                                                                                                                                    |
 | `footnote 1 "text"`                 | An entry in the block under the drawing, above the legend. The marker (`1`, `a`, `*`) is optional; a label points at it as `[1]`. Text takes `[label](href)` links. See [Footnotes](#footnotes).                                                                                                                                                                                                                                                                                                                                          |
@@ -55,6 +56,9 @@ and groups. References may point to later lines.
 | `layout root lanes`                 | Swim lanes: each top-level group is a lane. See [Swim lanes](#swim-lanes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `layout root sequence`              | A sequence diagram: nodes are participants, edges are messages in file order. `activations=on` draws activation bars. See [Sequence diagrams](#sequence-diagrams).                                                                                                                                                                                                                                                                                                                                                                        |
 | `layout group cells`                | The group's nodes touch, edge to edge, as one object. `columns=`, `unit=byte\|bit`. See [Cells](#cells).                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `layout group table`                | The group's members as database rows: a key glyph, the column name and its type. See [Database tables](#database-tables).                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `layout scope mindmap root=id`      | A mind map: `id` in the middle and its branches to the left and right. `direction=down` puts them above and below. See [Mind maps](#mind-maps).                                                                                                                                                                                                                                                                                                                                                                                           |
+| `layout scope orgchart root=id`     | An org chart: `id` at the top and each manager's reports on one bus below. `leaves=auto\|stack\|split\|row`, `fit=`. See [Org charts](#org-charts).                                                                                                                                                                                                                                                                                                                                                                                       |
 | `layout scope engine=name`          | Arrange a scope's whole subtree with a layout engine. See [Layout engines](#layout-engines).                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `layout root … fit=slide`           | Aim the drawing at a shape: `wide` (2:1), `slide` (16:9), `square`, `page` (portrait) or `tall`. Compile also tries folding on and off and, unless the line sets `direction=`, the other reading direction. It keeps the closest and says which in an `info` note.                                                                                                                                                                                                                                                                        |
 | `routing`                           | Router settings for every connection. See [Routing](#routing).                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -70,6 +74,12 @@ use `column gap=24`.
 In a `column`, every box and pill takes the widest one's width, so the column's edges line up. A
 node with a `size` line keeps its size, and diamonds, circles and groups keep their own. A title
 that wraps less at the wider width makes its box shorter.
+
+A `row` or `column` keeps declaration order (or the scope's `order` line); it does not rank by
+connections. An edge to an earlier child runs backwards: up in a column, left in a row. Move the
+`node` line of the shared target below the boxes that point to it, write an `order` line, or use
+`flow`. When no edges among the children form a loop, `check` notes `order-backward` with the
+order that makes every edge run forwards. A loop gets no note, because one edge in it must run back.
 
 `flow` ranks objects along its direction by their connections. A loop keeps its path in that
 direction, and only the edge that closes it runs backwards. Within its rank, an object lines up
@@ -201,6 +211,73 @@ says the box stands for 42 things: it draws as a stack with a `×42` badge, so a
 hundreds of places is one box rather than hundreds. When there is no real number to show, give a
 letter or short word instead: `count=N` draws `×N`, and `count=many` draws `×many`.
 
+### Icons
+
+`icon=database` puts an icon in a box. A bare name is a [Lucide](https://lucide.dev/icons) icon,
+the set draftably ships. `prefix:name` names an icon in any other
+[Iconify](https://icon-sets.iconify.design) set, such as `logos:aws-lambda` or `ph:cloud`, once
+that set is installed (see [More icon sets](#more-icon-sets)). Nothing is fetched from the network.
+
+```draft
+group aws "AWS us-east-1" color=slate icon=cloud
+node web "Web app" icon=monitor
+node api "Orders API" in=aws icon=zap icon-pos=top
+node db "Orders DB" in=aws icon=database color=violet
+legend violet "Data stores" icon=database
+edge e1 web -> api "HTTPS"
+edge e2 api -> db "persist"
+```
+
+- On a node, the icon sits before the label at the label's line height. `icon-pos=top` draws it
+  large over the label instead, the tile look of cloud architecture diagrams. Boxes, pills,
+  circles and text take an icon; a diamond and a code node do not.
+- On a boxed group, the icon replaces the frame mark in the title band. On a legend entry, it
+  sits after the swatch.
+- A one-color icon, such as every Lucide icon, draws in the box's text color, so it follows the
+  theme and dark pages. A color logo keeps its own colors.
+- An icon has the same size in every theme, so a theme never moves a box. The Editor,
+  `inspect --svg`, PNG and PDF draw the same icon in the same place. An export holds only the path
+  data of the icons it uses, so `extract` gives back a file that draws the same.
+- To find a name, run `draftably icons <word>`, search in the Inspector's **Icon** field (it
+  writes `icon=` for you), or type `icon=` in the live editor for a list with pictures. `check`
+  warns about an unknown name and suggests close ones: `icon=postgres` suggests `database`, and
+  `logos:postgresql` when the `logos` set is installed. A box with an unknown icon keeps the
+  icon's room and draws a dashed square there.
+
+#### More icon sets
+
+Draftably ships Lucide only. Cloud vendor logos (AWS, Google Cloud, Azure) are trademarks, and
+their icon terms give no right to bundle them in a tool, so draftably cannot ship them. Install
+an [Iconify](https://icon-sets.iconify.design) set yourself, and draftably reads it from disk:
+
+1. In the folder that holds your `.draft` files (or any folder above it), install the set as a
+   dev dependency. With no `package.json` there, run `npm init -y` first.
+
+   ```bash
+   pnpm add -D @iconify-json/logos          # or: npm install --save-dev @iconify-json/logos
+   ```
+
+2. Find names in it: `draftably icons aws` prints `logos:aws`, `logos:aws-s3`,
+   `logos:aws-ec2` and more. The Inspector's **Icon** search lists the set's icons too.
+3. Write the name with its prefix: `icon=logos:aws-lambda`.
+
+| Set                          | Prefix          | What it has                                                                                                                                                          |
+| ---------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@iconify-json/logos`        | `logos:`        | Color logos: 65 AWS services (`aws-lambda`, `aws-s3`, `aws-dynamodb`, `aws-sqs`), `google-cloud`, `google-cloud-run`, `microsoft-azure`, `kubernetes`, `postgresql`. |
+| `@iconify-json/simple-icons` | `simple-icons:` | One-color brand marks, so they follow the theme like Lucide: `simple-icons:amazonwebservices`, `simple-icons:googlecloud`, `simple-icons:stripe`.                    |
+| `@iconify-json/ph`           | `ph:`           | Phosphor: general icons in six weights (`ph:cloud`, `ph:cloud-duotone`).                                                                                             |
+| `@iconify-json/tabler`       | `tabler:`       | A larger set of stroke icons in the Lucide style.                                                                                                                    |
+
+- The CLI looks in `node_modules/@iconify-json` of the working folder, the `.draft` file's
+  folder, and each folder above them. `draftably open` looks from the folder it serves.
+- `logos` has few Google Cloud and Azure service icons. For a service it lacks, use a Lucide noun
+  (`database`, `server`, `zap`) and name the service in the label.
+- An exported SVG, PNG or PDF carries the icons it uses, so it draws the same on a machine
+  without the set. To draw the `.draft` file again there, install the set there too; until then
+  `check` warns `unknown-icon` and the box draws a dashed square.
+- The official AWS, Google Cloud and Azure icon downloads are SVG files, not Iconify sets.
+  Draftably does not read icon files.
+
 ## Code
 
 `shape=code` draws real code in the diagram: a query, a function, a config file or a diff. Put
@@ -243,9 +320,11 @@ JetBrains Mono column in the viewer, SVG, PNG and PDF. Options:
 
 | Option       | Default       | Effect                                                                                                        |
 | ------------ | ------------- | ------------------------------------------------------------------------------------------------------------- |
-| `"label"`    | none          | A caption band above the code, like a file tab.                                                               |
+| `"label"`    | none          | A tinted caption band above the code, like a file tab.                                                        |
 | `lang=`      | none          | Colors the code: `sql`, `python`, `ts`, `js`, `json`, `yaml`, `sh` or `diff`. Another value draws plain text. |
 | `numbers=`   | `off`         | `on` adds line numbers.                                                                                       |
+| `table=`     | `off`         | `on` draws the body as a light table. See [Code tables](#code-tables).                                        |
+| `labels=`    | `leader`      | `inside` puts range labels in a column inside the box. See [Line ranges](#line-ranges).                       |
 | `start=`     | `1`           | The first line number. Ranges count from it too.                                                              |
 | `max-width=` | `960`         | The widest the box grows (120–8000 px; 960 is about 130 columns).                                             |
 | `wrap=`      | `on`          | `on` continues a long line on the next row, with a hanging indent and ↩. `off` cuts it with `…`.              |
@@ -265,10 +344,64 @@ uncolored.
 In the viewer, a code node moves, sizes, groups and connects like any node. Edit its code and
 caption in the file.
 
+### Code tables
+
+`table=on` draws a small fixed-width table, such as a query result, with no boxed cells. Paste the
+table as it is, with no dashed rule under the header:
+
+```draft
+node df "Query result" shape=code table=on <<T
+name    cat     count
+apple   fruit   10
+bread   bakery  4
+T
+range df.row lines=3
+```
+
+- Line 1 is the header. It is drawn muted, with a thin rule under it.
+- Paste Markdown and psql tables as they are. When every line has a `|`, pipes split the cells and
+  are not drawn. Otherwise two or more spaces split the cells. If the lines do not all split into
+  the same number of cells, a column break is a run of positions that are blank in every line, so
+  `New York` stays one cell.
+- A rule typed under the header (`-----`, `|---|---:|`, `----+----`) is removed, because the table
+  draws its own. Its `:` marks set the alignment: `---:` aligns right, `:---:` centres, `:---` aligns left.
+- The columns are aligned two spaces apart. A column whose cells under the header are all numbers
+  aligns right. `12ms`, `$48.2k`, `1,204` and `0.2%` are numbers. Empty cells, `NULL` and `-` do
+  not stop a column from counting as numbers.
+- psql's `(3 rows)` line stays under the table, outside the columns.
+- The header is muted only when the table has rows under it. A table with one line draws as plain code.
+- A table does not wrap: `wrap=` defaults to `off`, so a long row is cut with `…`.
+- The rows are still code: the same font, line numbers and ranges. `range` counts the header as
+  line 1 and does not count a removed rule.
+
+**Edit a table in the Editor.** Double-click the table, or select it and press `Enter`. The table
+opens as a grid of cells over the node:
+
+- `Tab` goes to the next cell, and past the last cell it adds a row. `Enter` goes to the cell
+  below, and on the last row it adds a row.
+- Paste cells copied from a spreadsheet, or a Markdown table, into any cell. They fill the grid
+  from that cell, and rows and columns are added as needed.
+- The bar adds and deletes rows and columns, and sets the alignment of the column that has the caret.
+- The **Table** switch turns `table=on` off or on. With it off, the body edits as plain text.
+- Click **Done**, press `Ctrl/⌘ Enter` or click outside the table to save. `Escape` cancels.
+
+The Editor writes the columns two spaces apart. If you set an alignment that differs from the one
+numbers give, it writes a Markdown table with `:---:` marks, so the file reads back the same.
+Empty rows and empty columns at the right are removed, and a psql `(3 rows)` line is counted again.
+
+Paste spreadsheet cells, or a Markdown or psql table, on the canvas to add a table node.
+
 ### Line ranges
 
 `range` names lines of a code node. The range draws a band behind the lines, a bar in the left
-margin and its label in the right margin. It never changes the node's size or the layout.
+margin and its label outside the box's right edge. A leader runs from a dot just inside the edge,
+level with the range's first line, and the label sits just above it. Every label starts at the
+same x, and a label longer than about 170px ends with `…`. The labels count as part of the node,
+so layouts, lines and the drawing's bounds keep clear of them. A range without a label never
+changes the node's size or the layout.
+
+`labels=inside` on the code node puts the labels in a column inside the box instead, right of the
+code. The code then wraps before the column. Use it when nothing may sit outside the box.
 
 ```draft
 node report "Orders report" color=blue
@@ -299,10 +432,14 @@ Then use it:
 
 - The ID is `<node>.<name>`, and it works like any ID. An `edge` may start or end on it, a
   `note near=` sits beside its lines, and a `state` may list it.
-- An edge to a range meets the node's left or right side at the range's middle line. `to=` and
-  `from=` take `left` or `right` only.
+- An edge to a range meets the node's left or right side at the range's middle line, or at its
+  label's dot when it has one. On the right side, the line leaves along the label's leader, so the
+  label sits above the line like a line label. `to=` and `from=` take `left` or `right` only.
+- No line crosses a label or a leader: lines meet the drawn box and pass the labels between rows
+  or beyond them.
 - `color=` picks the family (default `amber`). The label is optional.
-- Ranges may nest or overlap: bands blend, bars stand side by side and labels stack.
+- Ranges may nest or overlap: bands blend, bars stand side by side, and a label whose row another
+  label holds moves down to the next free row.
 - In a state, the listed ranges stay in focus and the node's other ranges fade. A change mark
   (`+range`, `-range`, `~range`) draws the range in green, red or amber.
 - When you delete a code node in the viewer, its ranges go too, with every line that names them.
@@ -454,6 +591,11 @@ edge is-digital product -> digital head=none tail=open-triangle
 | `open-diamond`  | A hollow diamond    | Aggregation, at the owner.        |
 | `circle`        | A solid circle      | An end that stops at a port.      |
 | `cross`         | A cross on the line | A path that stops.                |
+| `one`           | Two bars            | Exactly one row.                  |
+| `many`          | A crow's foot       | Many rows.                        |
+| `zero-or-one`   | A ring and a bar    | At most one row.                  |
+| `zero-or-many`  | A ring and a foot   | Any number of rows.               |
+| `one-or-many`   | A bar and a foot    | At least one row.                 |
 
 `tail=arrow` gives a two-ended arrow. `head=none` hides the head but keeps a directed relation:
 the edge still ranks layout, so `directed=false` and `head=none` are different things. Use
@@ -468,7 +610,10 @@ The line stops at the back of a solid or hollow mark, so no line runs through it
 fills with the canvas color. Labels keep off marks. Marks survive formatting, visual edits and
 SVG export, and they work on sequence messages.
 
-The set stays small on purpose. Crow's feet and cardinality are not part of it.
+The last five are crow's feet for database tables: each says how many rows sit at its end. A
+table row's `-> table.column` draws `tail=many head=one` for you; see
+[Database tables](#database-tables). The line runs on to the end through a crow's foot, and a ring
+fills with the canvas color.
 
 ## Sequence diagrams
 
@@ -694,6 +839,137 @@ layout root sequence
 Outside a sequence, a message ID in `near=` is an error. If a node and a message share an ID, the
 note goes beside the node.
 
+## Timelines
+
+A timeline places things on a real date axis: when each bug arrived and when it was fixed, a
+roadmap, a release history, an incident. Equal time takes equal width. A timeline is a group like
+any other, so it sits in the same drawing as boxes, code and lines, and lines join its rows to them.
+
+```draft
+group history "Bug history"
+layout history timeline today=2025-11-23
+
+group open "Still open" in=history color=red
+group fixed "Fixed" in=history color=teal
+milestone v2 "v2.0.0" at=2025-11-03 in=history
+
+node b6 "Mixed number comparison fails" in=open key=B6 from=2025-02-27 to=open detail="#142"
+node c2 "Divide by zero returned NaN" in=fixed key=C2 from=?2025-11-03 to=2025-11-16 steps=2025-11-04 end-label="#538"
+
+node planner "Query planner"
+edge fix c2 -> planner "fixed by"
+```
+
+**Try it:** add `zoom=2025-11-03..2025-11-23` to the layout line. The fixed band moves to a detail
+panel about 19 times wider per day, under an overview with the window shaded.
+
+Pick `timeline` when elapsed time matters: how long, how far apart, what overlapped. Pick
+`sequence` when only the order of messages matters, and `scale=ordinal` (below) for a history
+where the order of dates matters more than the gaps between them.
+
+### What each mark means
+
+| Mark                                               | Means                             | Written as                                |
+| -------------------------------------------------- | --------------------------------- | ----------------------------------------- |
+| Bar with a ring at the left and a dot at the right | A span with a known start and end | `from=DATE to=DATE`                       |
+| Bar ending in an arrowhead at Today                | Still going                       | `to=open`, with `today=` on the layout    |
+| Dotted lead-in with a chevron                      | Began some time before this date  | `from=?DATE`                              |
+| Hollow circles on a bar                            | Partial steps                     | `steps=DATE,DATE`                         |
+| Solid part over a lighter track                    | How much is done                  | `progress=40`                             |
+| Dot with a hollow center                           | One day, a point in time          | `at=DATE`                                 |
+| Dashed rule with a tag above the axis              | A release or other milestone      | `milestone id "v2" at=DATE`               |
+| Pale wash with a tag above the axis                | A period, such as a freeze        | `milestone id "Freeze" from=DATE to=DATE` |
+| Dark solid rule                                    | Today                             | `today=DATE`                              |
+| Elbow arrow between two rows                       | This, then that                   | `edge e a -> b` between rows              |
+
+The legend under the timeline lists only the marks the drawing uses.
+
+### Rows
+
+Each node in the timeline is a row: `at=DATE` for a point, or `from=DATE to=DATE` for a span. Dates
+are `YYYY-MM-DD`.
+
+- `to=+3d`, `to=+2w` or `to=+1m` ends a span by duration from `from=`. A month keeps the day of the
+  month (January 31 plus one month is February 28).
+- `key=` adds an ID column, bold in the row's color. `detail=` adds a second line under the name.
+  `tag=` adds a column after the name, such as an owner or a platform.
+- `end-label=` puts text beside the end, such as the fixing PR. `start-label=` puts text at the
+  start: above a bar, or to the left of a point. The words `date` and `duration` print the date or
+  the span's length for you: `end-label=duration` gives "3 weeks", and an open span adds "so far"
+  ("2 months so far").
+- A span too short to show as a bar (one day on a long axis) draws as a point.
+
+### Bands and color
+
+- A group directly inside a timeline is a band. Its title heads its rows, and its color is its rows'
+  default. Bands with `color=auto` take blue, teal, orange, violet, rose, green, amber and red in
+  turn. A row's own `color=` wins.
+- Rows keep file order. `order <timeline> band1 band2` orders the bands, and `order <band> row1
+row2` the rows in one band.
+- `headers="Workstream|Owner"` on the layout line heads the name column and the tag column.
+- Bars keep 3:1 contrast and band titles 4.5:1 on the page or the group that holds the timeline,
+  in every theme.
+
+### Milestones and periods
+
+- `milestone id "v2.0.0" at=DATE in=<timeline>` draws a dashed rule through every band, with its
+  tag above the axis.
+- `milestone id "Code freeze" from=DATE to=DATE in=<timeline>` shades a period through every band.
+- Tags that would touch move up a rail. A milestone takes no row, so a line cannot end on one. To
+  connect a release, write it as a point row (`at=`) in a band of its own.
+- `today=DATE` draws Today's rule and ends `to=open` spans. Give a fixed date, so the drawing is
+  the same every time it renders.
+
+### The axis: zoom and ordinal scale
+
+- Ticks (days, weeks, months, quarters or years) come from the span and the width, so their labels
+  never collide. `width=` sets the axis width (880 by default).
+- `zoom=START..END` adds a detail panel for a crowded stretch. A band whose dates all fall in the
+  window moves to the detail panel, under an overview of the whole history with the window shaded.
+  The detail heading states how much wider it is.
+- `scale=ordinal` gives every distinct date one equal step and labels each gap with its length
+  ("8 years"). Use it for an event history, as a Mermaid `timeline` draws one. Years written as
+  January 1st read as years.
+
+### Lines
+
+- A line from a row to something outside the timeline is routed like any other line. A row's box
+  spans the whole timeline, so the line leaves past every bar and label.
+- A line between two rows of one timeline draws on the chart: from the first row's end, down or up
+  to the second row, then across into its start. Its label sits beside the arrow, clear of other
+  arrows and marks.
+
+### From Mermaid
+
+`draftably import plan.mmd` and `draftably migrate` convert Mermaid `gantt` and `timeline` charts to
+native timelines, and the `@draftably/mermaid` drop-in draws them with Draftably.
+
+| Mermaid                                         | Native                                                                 |
+| ----------------------------------------------- | ---------------------------------------------------------------------- |
+| `section Build`                                 | A band                                                                 |
+| `Task :a1, 2025-01-06, 10d`                     | A row with the dates Mermaid computed (`excludes` and `after` applied) |
+| `after a1`                                      | The same dates, and a drawn arrow from `a1`                            |
+| `done` · `crit` · `active`                      | `progress=100` · `color=red` · not drawn                               |
+| `:milestone`                                    | A point row (`at=`) on the day Mermaid centers it                      |
+| `:vert`                                         | A milestone rule                                                       |
+| `timeline` periods (`2004 : Facebook : Google`) | `scale=ordinal`, one point row per event                               |
+
+A Mermaid timeline whose periods are not dates (`Industry 4.0`) stays Mermaid: write each period as
+a year, `YYYY-MM` or `YYYY-MM-DD` to convert it. Times of day round to whole days, and
+`axisFormat` and `tickInterval` give way to the native ticks.
+
+### What check reports
+
+- A node in a timeline with no date, a date that is not a real `YYYY-MM-DD` day, a span that ends
+  before it starts, `steps=` outside its span, and `to=open` without `today=`.
+- A date on a node outside a timeline, and a band with no rows.
+- `near`, `nudge`, `stay`, `pin`, `size` and `align` on a row: dates place it.
+- A timeline under `layout root lanes` or `layout root sequence`, and `compare` on a file with a
+  timeline.
+
+In the viewer, rows and bands select but don't drag. Drag the timeline's frame to move the whole
+timeline, and double-click a row or band title to rename it.
+
 ## Cells
 
 Cells draw a group as one object made of parts that touch, such as the fields of a record or the
@@ -709,6 +985,11 @@ node body "Body" in=req
 
 **Try it:** change the layout line to `layout req cells columns=2`. The cells become a grid with two
 columns, and Body starts a second row.
+
+Cells also pack a list: a group of boxes with no edges of their own, such as shipped items or
+follow-ups. As a `row` such a group runs wide and fills the drawing with white space; as
+`cells columns=2` it is a compact grid, and edges go to the group. `check` notes `pack-cells` for
+a row or column of three or more such boxes that is over 2.5 times longer than it is deep.
 
 ### Cells reference
 
@@ -756,21 +1037,8 @@ edge hit cache -> cp "cached prefix"
   **Span** field writes `span=`.
 - Cells are nodes, so colors, links, `count=` and change marks work on them.
 
-A table of a database entity, with a line from one row to another table's row:
-
-```draft
-group accounts "accounts" color=blue
-layout accounts cells columns=2
-node accounts.id "id" in=accounts
-node accounts.id_t "uuid" in=accounts
-group invoices "invoices" color=teal
-layout invoices cells columns=2
-node invoices.id "id" in=invoices
-node invoices.id_t "uuid" in=invoices
-node invoices.account "account_id" in=invoices
-node invoices.account_t "uuid" in=invoices
-edge invoice_account invoices.account -> accounts.id
-```
+For a table of a database entity, use [Database tables](#database-tables): a group body is
+shorter, and it draws keys, types and crow's feet.
 
 ### Byte and bit layouts
 
@@ -797,6 +1065,150 @@ node chunk.crc "CRC" in=chunk span=4
 - `unit-width=` sets the width of one unit in pixels: 48 for bytes and 24 for bits by default.
   Titles wrap to fit their field, so give one-bit flags short titles.
 - Markers do not apply to byte or bit layouts.
+
+## Database tables
+
+A group's `<<TAG` body lists its members, one per line, and `layout group table` draws them as a
+database table: a key glyph, the column name, and the type in a muted column at the right.
+
+```draft
+group orgs "orgs" color=teal <<T
+  id    uuid  pk
+  name  text  nn
+T
+layout orgs table
+
+group users "users" color=blue <<T
+  id      uuid  pk
+  email   text  uk nn
+  org_id  uuid  fk -> orgs.id
+T
+layout users table
+```
+
+**Try it:** add `+ plan  text` as a new line in the orgs body. The row draws as added.
+
+- A row is `name  type  [pk|fk|uk|nn]…  [-> table.column]`. The name is the first word. The type
+  is every word after it up to the first mark or `->`, so `timestamp with time zone` is one type.
+  With two or more spaces (or a tab) between columns, the third column holds only marks and `->`,
+  so `check` reports a misspelt mark there. Blank lines and lines that start with `#` are skipped.
+- `pk` draws a key and `fk` (or a `->`) draws a link in the glyph column. `uk` and `nn` follow the
+  type, as `text uk nn`.
+- Each row is an ordinary node with the id `table.name`, such as `users.org_id`. `edge`,
+  `note near=` and `state` accept it, and a `size` line sets its size.
+- A leading `+`, `-` or `~` and a space is a change mark on that row, as on a statement.
+- `-> orgs.id` draws a line from the row to the row it names, with `tail=many head=one`: many rows
+  here to one there. Its id is the row's id and `.fk`, as `users.org_id.fk`, since a node and an
+  edge never share an id. `check` reports a `->` to a node that does not exist.
+- A written `edge` between the same two rows, either way round, replaces that line. Use it for a
+  label or other ends:
+  `edge member users.org_id -> orgs.id tail=zero-or-many head=one "belongs to"`.
+- A table is a one-column [cells](#cells) group, so a line meets a row on its left or right side,
+  rows stay in their place, and dragging a row among the others writes an `order` line.
+- In the Editor, a row and the line its `->` draws are read-only: edit the body in the source.
+  Deleting the whole table works.
+- A group body works without `layout group table`; its members then draw as plain boxes, laid out
+  by the group's layout.
+
+## Mind maps
+
+A mind map is plain nodes and edges with one layout line. The root topic sits in the middle, and
+its branches spread out to the left and right, balanced by size.
+
+```draft
+node launch "Launch 1.0"
+node mk "Marketing"
+node blog "Blog post"
+node hn "Show HN"
+node eng "Engineering"
+node docs "Docs site"
+
+edge b1 launch -> mk
+edge b2 mk -> blog
+edge b3 mk -> hn
+edge b4 launch -> eng
+edge b5 eng -> docs
+
+layout root mindmap root=launch
+```
+
+**Try it:** add `color=rose` to `eng`. Engineering and its topics change from their given color to
+rose, and the other branch keeps its color.
+
+- **Branches:** an edge with no `kind=`, `head=`, `tail=` or `directed=` is a branch line. It may
+  have a label, which draws on the line. The tree follows branch lines forward from `root=`.
+  Branch lines draw with no arrowhead.
+- **Colors:** each first-level topic takes the next color family in turn, and the topics under it
+  draw as pale cards of the same family. A topic with `color=` keeps it, and the topics under it
+  take it. The root keeps the neutral surface. Branch colors need no `legend` row.
+- **Cross-links:** an edge with `kind=` or an end, or one more edge into a topic that already has
+  a branch, draws as written but does not move the topics. A label alone never makes a
+  cross-link: give a second line `kind=async` so it cannot become the branch. An edge to an object outside the map
+  is a normal edge.
+- **Off the tree:** a topic that no branch line reaches from the root sits past the outermost
+  topics, on the side of the topic it links to. A topic with no link to the tree sits below the
+  map.
+- **Groups:** `layout g mindmap root=id` draws a mind map inside group `g`, so a map can sit in a
+  larger drawing. The root must be a member of `g`. The topics are the scope's own members: a
+  group in a map is one topic, and an edge to something inside it is a normal edge.
+
+`check` reports a mind map with no `root=`, and a `root=` that names no node.
+
+## Org charts
+
+An org chart is plain nodes and edges with one layout line. The person named by `root=` sits at
+the top. Each manager's reports hang below on one bus: a stem from the middle of the manager, one
+bar, and a drop to each report. People at one level line up.
+
+```draft
+node ceo "Dana Ruiz\nCEO"
+node ea "Sam Ito\nExecutive assistant" role=assistant
+node cto "Priya Nair\nCTO" color=blue
+node cfo "Hannah Kim\nCFO" color=amber
+node sec "Head of Security" color=blue role=vacant
+node web "Noah Fox\nEM, Web" color=blue
+node web1 "Sara Diaz\nEngineer" color=blue
+node web2 "Omar Aziz\nEngineer" color=blue
+node web3 "Lena Vogt\nEngineer" color=blue
+
+edge r1 ceo -> ea
+edge r2 ceo -> cto
+edge r3 ceo -> cfo
+edge r4 cto -> sec
+edge r5 cto -> web
+edge r6 web -> web1
+edge r7 web -> web2
+edge r8 web -> web3
+
+layout root orgchart root=ceo
+```
+
+**Try it:** add `leaves=stack` to the layout line. The three engineers move from a row into a
+column right of Noah's stem, and the chart gets narrower.
+
+- **Reporting lines:** an edge with no `kind=`, `head=`, `tail=` or `directed=` is a reporting
+  line. It may have a label, such as `"interim"`, which draws on the line. The tree follows
+  reporting lines down from `root=`. They draw with no arrowhead.
+  Put a person's name on the first line of their node label and the title after `\n`.
+- **Leaves:** a manager whose reports have no reports of their own can stack them.
+  `leaves=stack` puts them in one column right of the stem, `leaves=split` in two columns either
+  side of it (for three or more), and `leaves=row` keeps them side by side. The default,
+  `leaves=auto`, keeps rows until the chart is wider than `fit=` asks for (2:1 without `fit=`),
+  then stacks the widest rows first.
+- **Assistants:** `role=assistant` on a report with no reports of its own places it beside the
+  manager's stem, above the other reports.
+- **Open roles:** `role=vacant` draws a dashed outline, a pale card and faded text. A label with
+  one line gets "Open role" as its second line. It works in any layout, not only an org chart.
+- **Dotted lines:** an edge with `kind=`, or one more edge into a person who already has a
+  manager, draws as written but moves no one. A label alone does not make a dotted line. Write a dotted-line report as
+  `edge dot pm -> web "partners with" kind=async`, and add a `legend line dashed` row for it.
+- **Off the tree:** a person that no reporting line reaches from the root sits in a row below the
+  chart.
+- **Groups:** `layout g orgchart root=id` draws an org chart inside group `g`. The root must be a
+  member of `g`. An org chart always reads down, so it takes no `direction=`.
+
+`check` reports an org chart with no `root=`, a `root=` that names no node, and a `role=` other
+than `assistant` or `vacant`.
 
 ## Change marks
 
@@ -1084,9 +1496,10 @@ family (`shade=` picks one) and its meaning. With no `shade=`, the swatch draws 
 family's nodes draw: 500 when a node names the family, or the member card's 50 (950 in
 Blueprint) when the family's nodes all inherit it from a group. `legend line dashed "meaning"` and
 `legend line solid "meaning"` add a short line in that style and its meaning, for files whose
-dashed lines say something. The viewer, `inspect --svg` and exports draw the key under the
+dashed lines say something. `head=` and `tail=` on a line row draw those [line ends](#line-ends),
+as `legend line solid "many to one" tail=many head=one`. The viewer, `inspect --svg` and exports draw the key under the
 drawing, left to right, and start a new row only when the next entry would pass the drawing's
-width. Each family and shade, and each line style, may appear once. A legend never moves anything.
+width. Each family and shade, and each line style with its ends, may appear once. A legend never moves anything.
 
 A key must explain everything it colors. `check` warns when a file has a legend and an accent
 family in the drawing has no row (`legend-missing`; `slate` and `stone` need none), and when a
@@ -1125,18 +1538,18 @@ A scope takes one `layout` line. Each line here is a separate choice:
 Start with `compound-flow` if the drawing has groups, and `layered` if it has none. Change the
 engine only when you can name what is wrong with the drawing.
 
-| Engine            | Name in the Editor | Use it when                                                                                                                                                                             | Example                                  |
-| ----------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| `compound-flow`   | Compound flow      | The drawing has groups and reads in one direction. It orders groups by all their connections and packs them tight. The first engine to try for groups.                                  | Web, service and data tiers              |
-| `layered`         | Layered + fold     | The drawing reads in one direction. It puts objects in ranks and reduces crossings. A long run folds into rows, and `fold=never` keeps one row. The first engine to try without groups. | A seven-step pipeline in a slide         |
-| `tree`            | Subtree tree       | Each object has one parent. It centers parents next to their children and gives each subtree its own space. `root=` names the top object.                                               | An org chart                             |
-| `grid`            | Soft grid          | Objects have few connections or none. It packs them into a block that follows `aspect`. Many lines take long routes through a grid.                                                     | Nine services with no lines between them |
-| `boundary-align`  | Boundary alignment | Straight lines between groups matter more than size. It lines up connected objects across groups, so the groups move apart and the drawing grows.                                       | A few groups with many links between     |
-| `compound-spring` | Compound spring    | Packed groups read as a long strip, and you want a shape nearer a square. It relaxes groups by the connections of their members. It follows `aspect`.                                   | Groups for a page or a square slide      |
-| `flow`            | Directional flow   | You want a reading direction, but ranks look too rigid. Boxes keep the direction without a shared column.                                                                               | A data platform with many sources        |
-| `stress`          | Stress descent     | The drawing is a network with no main direction. It sets the distance between two objects from the number of lines on the path between them.                                            | Services that call each other            |
-| `force`           | Spring network     | Connected clusters should find their own shape, and a loose result is fine. It often leaves more space between objects.                                                                 | A map of related topics                  |
-| `tidy`            | Local tidy         | Ranks are close, but some lines are stretched. It shortens long lines and aligns neighbors. To tidy the current drawing instead, use **Tidy**. See [Layout tools](#layout-tools).       | A flow with one long line                |
+| Engine            | Name in the Editor | Use it when                                                                                                                                                                             | Example                                                    |
+| ----------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `compound-flow`   | Compound flow      | The drawing has groups and reads in one direction. It orders groups by all their connections and packs them tight. The first engine to try for groups.                                  | Web, service and data tiers                                |
+| `layered`         | Layered + fold     | The drawing reads in one direction. It puts objects in ranks and reduces crossings. A long run folds into rows, and `fold=never` keeps one row. The first engine to try without groups. | A seven-step pipeline in a slide                           |
+| `tree`            | Subtree tree       | Each object has one parent. It centers parents next to their children and gives each subtree its own space. `root=` names the top object.                                               | A tree of parts; for people, see [Org charts](#org-charts) |
+| `grid`            | Soft grid          | Objects have few connections or none. It packs them into a block that follows `aspect`. Many lines take long routes through a grid.                                                     | Nine services with no lines between them                   |
+| `boundary-align`  | Boundary alignment | Straight lines between groups matter more than size. It lines up connected objects across groups, so the groups move apart and the drawing grows.                                       | A few groups with many links between                       |
+| `compound-spring` | Compound spring    | Packed groups read as a long strip, and you want a shape nearer a square. It relaxes groups by the connections of their members. It follows `aspect`.                                   | Groups for a page or a square slide                        |
+| `flow`            | Directional flow   | You want a reading direction, but ranks look too rigid. Boxes keep the direction without a shared column.                                                                               | A data platform with many sources                          |
+| `stress`          | Stress descent     | The drawing is a network with no main direction. It sets the distance between two objects from the number of lines on the path between them.                                            | Services that call each other                              |
+| `force`           | Spring network     | Connected clusters should find their own shape, and a loose result is fine. It often leaves more space between objects.                                                                 | A map of related topics                                    |
+| `tidy`            | Local tidy         | Ranks are close, but some lines are stretched. It shortens long lines and aligns neighbors. To tidy the current drawing instead, use **Tidy**. See [Layout tools](#layout-tools).       | A flow with one long line                                  |
 
 `compound-flow`, `boundary-align` and `compound-spring` differ only when a scope holds groups.
 Without groups, those three, `flow` and `tidy` often draw almost the same result, because each
@@ -1478,6 +1891,7 @@ draftably open --status                    # running editors: URL, folder, versi
 draftably vary --help                      # any command's options; --version for the version
 draftably skill install                    # agent skill into ./.claude/skills/draftably
 draftably docs legend                      # one section of this guide; docs alone lists them
+draftably icons database                   # icon names for icon= that match a word
 ```
 
 `compare` needs a second version of the file, here `new.draft`.
@@ -1570,17 +1984,26 @@ Recommended: v1. Apply: draftably vary plan.draft --apply v1
   mean distance a box moved from where the file draws it. Changes from `v0` show in brackets.
 - **Ranking:** variants that draw the same picture as an earlier one are dropped. A variant
   counts as better than the file when it has fewer warnings and no more crossings, or when it
-  has no more warnings, crossings or area and less of one; those come first, then fewest warnings, crossings, area and bends. `--limit N` keeps
+  has no more warnings, crossings or area and less of one; those come first. Among them, a
+  variant that removes at least two bends and half of them, no wider (within 5%), or one that
+  takes at most 85% of the area with no more bends and shorter lines, comes first even when its
+  aspect is farther from `--fit`. Then fewest warnings, crossings, area and bends.
+  `fit-direction` does not count as a warning here: the aspect already ranks it. `--limit N` keeps
   N (default 4, up to 12). The run is deterministic: the same file gives the same variants.
 - **Recommended** is the first variant better than the file, or `v0` when none is.
 - **From the file itself**, the suggestions also try:
+  - for one unbranched chain through groups, `compound-flow right`, which draws it as one
+    straight line;
   - dropping the refinement lines `check` blames for drawing conflicts, so layout places those
     objects (`no line 15`);
   - for a file with change marks or a `compare` line, panels side by side and stacked;
   - fewer containers: `frame=soft` on leaf groups, then also on groups whose members span more
     than one rank, never on the group that holds most of the drawing. Only groups with no
     `layout` or position lines of their own qualify, so applying one changes only `group`
-    lines.
+    lines;
+  - cells for a list: a group of three or more plain boxes, none of which an edge starts or ends
+    on, packs into `layout groupId cells columns=2` (`done cells columns=2`). Edges still reach
+    the group.
 - `--try key=a,b` tries exactly those values instead of suggesting, in order, and keeps every
   one. A second `--try` makes a grid (12 variants at most), with the first axis varying fastest.
   `--try key` alone uses the steps the Editor's **Compare** offers (`rank-gap` → 28, 52, 88). Keys
@@ -1666,6 +2089,23 @@ crossings, bends, total line length and warnings. It also warns on how the drawi
 | `route-blocked`       | The router found no clear way for a line, so it is drawn as a plain elbow over what is in its way. The editor draws it red and dashed; an export draws it like any other line.                                                                                                                                                                                                                                                          |
 | `route-gave-way`      | A soft `route` line gave way: one of its points is inside a box or a group the line does not enter, or the router found no way through them, so the line is drawn as if it had no route. The finding names the `route` line.                                                                                                                                                                                                            |
 
+When the `layout root` line sets `direction=down` or `direction=right`, `check --metrics` also draws
+the file the other way. If that removes at least two bends and half of them, with no more
+crossings and shorter lines, it notes `direction-bends` with both sizes. Change the direction to
+take it, or keep it when the direction is deliberate.
+
+When the `layout root` line sets no direction and the drawing is one unbranched chain through
+groups (one line in and one out at each step), `check --metrics` also draws it as
+`engine=compound-flow direction=right`. If that removes at least two bends and half of them, no
+wider (within 5%) and with shorter lines, it notes `direction-bends` with that line and both
+sizes.
+
+When a `routing` line sets `crossing-penalty` above the default (360), `check --metrics` also
+draws the file at the default. If one line then loses a long detour (at least 200px and 40% of
+its length) for a crossing more, it notes `crossing-detour` with that line's length and bends both
+ways. Lower the penalty or reorder the boxes to take it, or keep it when no crossing is worth the
+detour.
+
 `inspect --json --metrics` adds the same numbers as a `metrics` object, so a script can compare
 two versions of a file without drawing an image, and a `findings` list: every diagnostic
 `check --metrics` prints, each with its `level`, `code`, `message`, `ids` and, when a line caused
@@ -1705,10 +2145,13 @@ draftably comes with these diagrams. Select a name to open a copy in the Editor.
 - [CI/CD pipeline](https://draftably.dev/app/?example=ci-cd-pipeline): One level of containers: each stage is a group, jobs run inside it.
 - [Order saga](https://draftably.dev/app/?example=order-saga): Event-driven services around a broker. Dashed lines are asynchronous events.
 - [Observability stack](https://draftably.dev/app/?example=observability-stack): Telemetry flows from instrumented services through collectors into storage and tools.
+- [Launch plan](https://draftably.dev/app/?example=launch-plan): A mind map: three colored branches round the root, a cross-link and a topic beside the tree.
+- [Org chart](https://draftably.dev/app/?example=org-chart): 23 people on five levels, with an assistant, an open role, stacked engineers and a dotted line.
 
 ### Architecture
 
 - [Checkout architecture](https://draftably.dev/app/?example=checkout): Two levels: a platform group holds the API and a nested group of domain services.
+- [Checkout on AWS](https://draftably.dev/app/?example=checkout-icons): Cloud services as icon tiles: icon-pos=top in the AWS group, small icons before the label elsewhere.
 - [RAG support assistant](https://draftably.dev/app/?example=rag-assistant): Two levels: the platform contains a retrieval subsystem and a generation subsystem.
 - [Monorepo packages](https://draftably.dev/app/?example=monorepo-packages): A dependency graph grouped by workspace folder, with a nested group for shared UI.
 - [Data lakehouse](https://draftably.dev/app/?example=data-lakehouse): Medallion layers as containers between external sources and consumers.
@@ -1729,9 +2172,16 @@ draftably comes with these diagrams. Select a name to open a copy in the Editor.
 - [How a label reaches the page](https://draftably.dev/app/?example=label-history): A sequence whose labels point at footnotes; each footnote links its PR.
 - [How a request is built](https://draftably.dev/app/?example=prompt-request): The request is one group of touching cells, and a marker shows the cache point.
 
+### Timelines
+
+- [Example project bugs](https://draftably.dev/app/?example=bug-timeline): Open bugs run to today, release rules cross every band, and a detail panel enlarges three crowded weeks.
+- [Search rewrite roadmap](https://draftably.dev/app/?example=roadmap): Progress, durations, a holiday freeze and dependency arrows, beside a box the plan depends on.
+- [Number formatting](https://draftably.dev/app/?example=release-investigation): A timeline beside code: rows say when, lines say where each fix lives.
+- [A short history of the web](https://draftably.dev/app/?example=company-history): An ordinal timeline: one step per date, with every gap labeled.
+
 ### Tables and byte layouts
 
-- [Billing schema](https://draftably.dev/app/?example=billing-schema): Each entity is a group of cells in two columns, and foreign keys join rows.
+- [Billing schema](https://draftably.dev/app/?example=billing-schema): Database tables: each group's body lists its columns, and `-> table.column` draws a crow's-foot line.
 - [Store domain model](https://draftably.dev/app/?example=store-domain): Composition, aggregation, inheritance and two-way links, drawn as line ends.
 - [PNG file layout](https://draftably.dev/app/?example=png-file): A byte layout: each group of cells uses `unit=byte`, so a field's width is its size.
 - [TCP header](https://draftably.dev/app/?example=tcp-header): A bit layout: `unit=bit` with 32 columns, fields sized in bits, and options of variable length.
@@ -1746,6 +2196,7 @@ draftably comes with these diagrams. Select a name to open a copy in the Editor.
 ### Code
 
 - [Why the orders report is slow](https://draftably.dev/app/?example=code-review): Code nodes: SQL and a diff colored by `lang=`, named line ranges, and edges that end on a range.
+- [Which accounts are slipping](https://draftably.dev/app/?example=slipping-accounts): Code tables: a query beside its result, drawn with `table=on`, with numbers aligned right and ranges on the rows that matter.
 
 The repository's `examples/code-from-file/` folder holds a `src=` example with its SQL file. Open it with `draftably open`, because the Editor's bundled examples cannot read files.
 
@@ -1791,10 +2242,13 @@ Edits made in the Editor are written back to the file as readable statements:
 | Pin or unpin (**P**)                   | `pin` at its position; unpinning leaves a soft `stay`.                    |
 | Resize a shape or container            | `size`, or `min-width`/`min-height` on the container's `layout`.          |
 | Drag a cell among its group's cells    | The group's `order` line. **Span** in Inspector writes `span=`.           |
+| Edit a table row or its `->` line      | Refused: edit the group's body in the source.                             |
 | Add, rename, connect, delete, recolor  | `node`, `group` and `edge` declarations, with IDs from the label.         |
 | Color family or shade in Inspector     | `color=` and `shade=` on the declaration.                                 |
 | Theme or padding in **Appearance**     | The `theme` line; preset changes drop built-in `theme-color` lines.       |
 | Double-click the title or subtitle     | The `diagram` title and the `subtitle` line.                              |
+| Double-click a code node, then Done    | The node's body and caption; the **Table** switch sets `table=on`.        |
+| Paste spreadsheet cells on the canvas  | A `node table shape=code table=on` declaration with the cells.            |
 | Drag the frame's right edge            | `width=` on the `diagram` line; back to its content removes it.           |
 | Wrap in a container or ungroup         | A `group` and the members' `in=`.                                         |
 | Clear manual markers                   | Removes the object's soft position refinements.                           |
@@ -1830,7 +2284,10 @@ drawing.
 - **One box is in the wrong place.** Drag it in the Editor, or add a `near` line. To hold it at an
   exact place, add a `pin` line. See [Refinements](#refinements).
 - **Boxes are in the wrong order.** Add an `order` line, or move the `node` lines. See
-  [Refinements](#refinements).
+  [Refinements](#refinements). In a `row` or `column`, an arrow that points back to an earlier box
+  goes forwards when you move that box's `node` line after the boxes that point to it.
+- **The drawing is mostly white space.** Look for a group of boxes with no edges of their own laid
+  out as a row, and change it to `layout group cells columns=2`. See [Cells](#cells).
 - **Lines cross.** Follow [Fixing line crossings](#fixing-line-crossings).
 - **Lines have too many bends, or run too close.** Change one setting on the `routing` line. See
   [Routing](#routing).
@@ -1876,7 +2333,7 @@ where they go.
 
 **Compare alternatives** opens on the current drawing and up to three others. Every engine runs, and
 drawings that match the current one or each other are left out. Each card says what it gains and
-costs against the current drawing, from its crossings, area, line length and bends, and a drawing
+costs against the current drawing, from its crossings, area, width, line length and bends, and a drawing
 with a blocked line or an overlap comes last. Those numbers are a guide: look at the drawing. **More**
 shows every other result, including any that failed. The sliders button holds the method list,
 parameter grids, cameras and export. For connections, **Compare** tries `clearance=4`, `clearance=22`

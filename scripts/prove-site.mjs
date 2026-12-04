@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { createProof, sleep, waitFor as wait } from './lib/proof.mjs';
 
+import { proofCases } from './lib/proof-cases.ts';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist-site');
 const proof = createProof(path.join(root, 'tmp/proof-site'));
@@ -101,36 +103,36 @@ const journeys = {
   async 'docs source links and source ZIP work under the nested base'() {
     const page = await open('docs/agent-diagram-evaluation', undefined, { acceptDownloads: true });
     await page.waitForSelector('.docs-search-button');
+    // Each drawing's source sits in the comparison grid's inspector.
+    await page
+      .getByRole('button', { name: 'Mermaid, With CLI and docs: open the drawing' })
+      .first()
+      .click();
     const source = page.locator(
-      '.doc a[href$="/evaluations/agent-diagrams/source/tooled/workflow/mermaid.mmd.txt"]',
+      '.ae-inspector a[href$="/evaluations/agent-diagrams/source/tooled/workflow/mermaid.mmd.txt"]',
     );
     const sourceUrl = await source.getAttribute('href');
     check('the source link keeps the nested site base', sourceUrl?.startsWith(BASE));
-    const sourceNav = page.waitForNavigation();
-    await source.click();
-    const response = await sourceNav;
-    const contentType = response?.headers()['content-type'] ?? '';
-    const sourceBody = await response?.text();
+    const response = await page.request.get(new URL(sourceUrl ?? '', page.url()).href);
+    const contentType = response.headers()['content-type'] ?? '';
+    const sourceBody = await response.text();
     check(
       'the source link serves text, not the SPA fallback',
-      response?.status() === 200 &&
+      response.status() === 200 &&
         /text\/plain/.test(contentType) &&
-        !/<!doctype html/i.test(sourceBody ?? ''),
-      `${response?.status()} ${contentType}; at ${page.url()}`,
+        !/<!doctype html/i.test(sourceBody),
+      `${response.status()} ${contentType}`,
     );
     check(
       'the source document has its expected contents',
-      /flowchart|graph/i.test(sourceBody ?? ''),
-      (sourceBody ?? '').slice(0, 80),
+      /flowchart|graph/i.test(sourceBody),
+      sourceBody.slice(0, 80),
     );
-    await page.goBack();
-    await page.waitForSelector('.doc');
-    const backPath = new URL(page.url()).pathname.replace(/\/$/, '');
-    check(
-      'Back returns to the comparison docs under the nested base',
-      backPath === `${BASE}docs/agent-diagram-evaluation`,
-      backPath,
-    );
+    const inspector = page.locator('.ae-side pre').filter({ hasText: /flowchart|graph/i });
+    await inspector.waitFor();
+    check('the inspector shows the same source', (await inspector.textContent()) === sourceBody);
+    await page.keyboard.press('Escape');
+    check('Escape closes the inspector', (await page.locator('.ae-inspector').count()) === 0);
 
     const zip = page.locator('.doc a[href$="/evaluations/agent-diagrams/sources.zip"]');
     const zipUrl = await zip.getAttribute('href');
@@ -779,24 +781,46 @@ const journeys = {
     page.setDefaultTimeout(30000);
     await editorReady(page);
     const before = page.url();
-    const choose = async (name, text) => {
+    // Import text diagram opens a dialog: paste the text, or choose a file from it.
+    const openImport = async () => {
       await page.click(FILE);
-      const pending = page.waitForEvent('filechooser');
       await page.getByRole('menuitem', { name: 'Import text diagram…' }).click();
+      await page.getByRole('dialog', { name: 'Import text diagram' }).waitFor();
+    };
+    // A paste previews the drawing and lists the import's changes before anything opens.
+    const paste = async text => {
+      await openImport();
+      await page.getByLabel('Diagram text').fill(text);
+    };
+    const cancel = () => page.getByRole('button', { name: 'Cancel' }).click();
+    const choose = async (name, text) => {
+      await openImport();
+      const pending = page.waitForEvent('filechooser');
+      await page.getByRole('button', { name: 'Choose a file…' }).click();
       const chooser = await pending;
       await chooser.setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
     };
-    await choose('warning.dot', 'digraph { a -> b }');
-    await page.getByText('Review import changes').waitFor();
+    await paste('digraph { a -> b }');
+    await page.locator('.import-svg svg').waitFor();
+    await page.getByText(/The import changes \d+ detail/).waitFor();
     await page.screenshot({ path: path.join(proof.out, 'import-warning.png') });
-    await page.getByRole('button', { name: 'Cancel' }).click();
+    check(
+      'the paste dialog previews the import',
+      await page.getByRole('button', { name: 'Open as new draft' }).isEnabled(),
+    );
+    await cancel();
     check('cancel keeps the current editor document', page.url() === before);
     await choose('sequence.mmd', 'sequenceDiagram\n actor Alice\n Alice->>Bob: Hello');
     await page.getByText('Review import changes').waitFor();
     await page.getByRole('button', { name: 'Cancel' }).click();
     check('a Mermaid sequence reaches import review', page.url() === before);
-    await choose('unsupported.mmd', 'classDiagram\n Alice <|-- Bob');
-    await page.getByText('Could not open file').waitFor();
+    await paste('classDiagram\n Alice <|-- Bob');
+    await page.locator('.import-preview .error-text').waitFor();
+    check(
+      'unsupported input cannot open',
+      await page.getByRole('button', { name: 'Open as new draft' }).isDisabled(),
+    );
+    await cancel();
     check('unsupported input keeps the current editor document', page.url() === before);
     await page.context().close();
   },
@@ -1013,7 +1037,7 @@ const journeys = {
 };
 
 const only = process.argv[2];
-for (const [name, run] of Object.entries(journeys)) {
+for (const [name, run] of proofCases(Object.entries(journeys))) {
   if (only && !name.includes(only)) continue;
   try {
     await run();

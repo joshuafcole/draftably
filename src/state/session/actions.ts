@@ -2,7 +2,8 @@
  * Editor operations behind the toolbar, menus, inspector and keyboard shortcuts.
  * Each one is a single undoable step.
  */
-import { batch, createSignal } from 'solid-js';
+import { batch, createMemo, createSignal } from 'solid-js';
+import { unwrap } from 'solid-js/store';
 import {
   groupShadeFor,
   isBuiltInFamily,
@@ -13,6 +14,14 @@ import {
   type Shade,
   type ThemeId,
 } from '../../model/appearance';
+import {
+  CODE_MAX_WIDTH,
+  CODE_TAB,
+  codeFromBody,
+  codeLayout,
+  type CodeBlock,
+} from '../../model/code';
+import type { Table } from '../../model/code-table';
 import { normalize } from '../../model/document';
 import * as edits from '../../model/edits';
 import {
@@ -24,6 +33,7 @@ import {
   isCollapsed,
   isEdge,
   isGroup,
+  onTimeline,
   selectionRoots,
 } from '../../model/graph';
 import { loadSample } from '../../model/samples';
@@ -36,11 +46,32 @@ import type { EditorPart } from './editor';
 import type { DocumentPart } from './document';
 import type { ScenePart } from './scene';
 import type { LayoutPart } from './layout';
+import type { FileSessionPart } from './file-session';
+import type { CanvasTextPart } from './canvas-text';
 
 /** Inline-edit ids of the frame's title and subtitle; never valid object ids. */
 export const HEADING_EDIT = { title: textId('title'), subtitle: textId('subtitle') } as const;
 
-export function createActions(s: EditorPart & DocumentPart & ScenePart & LayoutPart) {
+export type CodeFields = { title: string; table: boolean; body: string; cells: string };
+
+/**
+ * One open of the code editor. `token` names the draft for its whole life, while `id` follows
+ * the node when a temporary id becomes a source id. `open` is the node as it was when the editor
+ * opened, a copy the editor starts from; `base` is the same node field by field, which a save
+ * checks against the latest source. `file` is the session the draft was opened in: a draft
+ * never saves into another file.
+ */
+export interface CodeDraft {
+  token: number;
+  id: string;
+  file: unknown;
+  base: CodeFields;
+  open: { title: string; table: boolean; tab: number; body: string[]; cells?: Table };
+}
+
+export function createActions(
+  s: EditorPart & DocumentPart & CanvasTextPart & FileSessionPart & ScenePart & LayoutPart,
+) {
   // --- Tools -----------------------------------------------------------------------------------
 
   /** Lets the brush and timeline intercept tool changes. Returns true when handled. */
@@ -63,58 +94,256 @@ export function createActions(s: EditorPart & DocumentPart & ScenePart & LayoutP
   // --- Inline label editing --------------------------------------------------------------------
 
   const [inlineDraft, setInlineDraft] = createSignal('');
+  /** The open label edit: the object it edits (its id follows a source id map) and its value then. */
+  let inlineOpen: { id: string; value: string; file: unknown } | null = null;
+  function openInline(id: string, value: string) {
+    // Another file is opening: the drawing on screen is not the file a save would go to.
+    if (s.shownFile() !== s.fileSession()) return toast('Still opening the file. Try again.');
+    if (inlineOpen) drafts.delete(inlineOpen);
+    inlineOpen = { id, value, file: s.fileSession() };
+    drafts.add(inlineOpen);
+    batch(() => {
+      s.setConnectFrom(null);
+      setInlineDraft(value);
+      s.setInlineEditId(id);
+    });
+  }
 
   s.onSourceIdMap(mapId => {
     const id = s.inlineEditId();
     if (id) s.setInlineEditId(mapId(id));
+    // An open or queued draft follows its object when a temporary id becomes a source id.
+    for (const draft of drafts) draft.id = mapId(draft.id);
+    const open = codeDraft();
+    if (open) setCodeEditId(open.id);
   });
+
+  // --- Code and table editing ------------------------------------------------------------------
+
+  /** Drafts that are open or waiting to be applied, so a source id map reaches each one. */
+  const drafts = new Set<{ id: string }>();
+  let draftCount = 0;
+  const [codeDraft, setCodeDraft] = createSignal<CodeDraft | null>(null);
+  /** The code node whose body is open in the code or table editor. */
+  const [codeEditId, setCodeEditId] = createSignal<string | null>(null);
+  /** The open draft's token: the editor is keyed by it, so an id change keeps the draft. */
+  const codeEditToken = createMemo(() => codeDraft()?.token ?? null);
+  /** Saves the open code editor's draft; the editor sets it while it is open. */
+  let saveOpenCode: (() => void) | undefined;
+  const onCodeSave = (fn: (() => void) | undefined) => (saveOpenCode = fn);
+  /** Save the open code editor, if any, before another edit or a press on the canvas. */
+  const commitCodeEdit = () => saveOpenCode?.();
+
+  /**
+   * The fields of a code node the editor can write: caption, table setting and body. `cells` is
+   * what a grid read its cells with, tab width and table setting: a body written from grid cells
+   * after either changed could move or drop cells. A body typed as text does not depend on them.
+   */
+  const codeFields = (id: string): CodeFields | undefined => {
+    const node = findNode(s.doc, id),
+      code = node?.code;
+    return node && code
+      ? {
+          title: node.title,
+          table: !!code.table,
+          body: JSON.stringify(code.body ?? code.lines),
+          cells: JSON.stringify([code.tab ?? CODE_TAB, !!code.table]),
+        }
+      : undefined;
+  };
+
+  function startCodeEdit(id: string) {
+    finishInlineEdit(true);
+    commitCodeEdit();
+    const node = findNode(s.doc, id),
+      code = node?.code;
+    if (!node || !code) return;
+    if (code.src)
+      return toast(`This code reads its lines from ${code.src.path}. Edit that file instead.`);
+    // Another file is opening: the drawing on screen is not the file a save would go to.
+    if (s.shownFile() !== s.fileSession()) return toast('Still opening the file. Try again.');
+    // Copies: the node is live, and the file can change while the editor is open.
+    const draft: CodeDraft = {
+      token: ++draftCount,
+      id,
+      file: s.fileSession(),
+      base: codeFields(id)!,
+      open: structuredClone({
+        title: node.title,
+        table: !!code.table,
+        tab: code.tab ?? CODE_TAB,
+        body: [...(code.body ?? code.lines)],
+        cells: unwrap(code.cells),
+      }),
+    };
+    drafts.add(draft);
+    batch(() => {
+      s.setConnectFrom(null);
+      s.setSelection([id]);
+      setCodeDraft(draft);
+      setCodeEditId(id);
+    });
+  }
+
+  /** A table node from a pasted table's body, at the middle of the view, selected. */
+  function addTable(body: string[]) {
+    const code: CodeBlock = {
+        ...codeFromBody(body, true),
+        table: true,
+        wrap: false,
+        numbers: false,
+        start: 1,
+        maxWidth: CODE_MAX_WIDTH,
+        sourceLine: 0,
+      },
+      laid = codeLayout(code, '', resolveAppearance(s.doc.appearance));
+    let id = '';
+    s.transact('Paste table', d => {
+      id = edits.addNode(d, { style: { shape: 'code' }, w: laid.w, h: laid.h }, s.canvasCenter());
+      const node = findNode(d, id)!;
+      node.title = '';
+      node.code = code;
+    });
+    s.setSelection([id]);
+    return id;
+  }
+
+  /**
+   * Close the code editor whose draft is `token`; with `next`, save its caption, table setting
+   * and, when it changed, its body, as one undo step. The save is a command the file session runs
+   * once the latest revision is drawn: it writes only the fields the draft changed, onto the node
+   * as the latest source has it, and is refused when a field it writes or read changed since the
+   * editor opened. The node is read from the new body as the compiler reads a file, so it draws
+   * the same before and after the file is saved.
+   */
+  function finishCodeEdit(
+    token: number,
+    next?: { body?: string[]; table: boolean; title: string; grid?: boolean },
+  ) {
+    const draft = codeDraft();
+    if (!draft || draft.token !== token) return;
+    batch(() => {
+      setCodeDraft(null);
+      setCodeEditId(null);
+    });
+    saveOpenCode = undefined;
+    const base = draft.base;
+    const patch = next && {
+      title: next.title !== base.title ? next.title : undefined,
+      table: next.table !== base.table ? next.table : undefined,
+      body: next.body,
+    };
+    if (!patch || (patch.title === undefined && patch.table === undefined && !patch.body))
+      return void drafts.delete(draft);
+    // Each field the patch writes, and what it was read with: a body from grid cells also
+    // depends on the tab width and table setting it read them with.
+    const reads: (keyof CodeFields)[] = [
+      ...(patch.title !== undefined ? (['title'] as const) : []),
+      ...(patch.table !== undefined ? (['table'] as const) : []),
+      ...(patch.body ? (['body'] as const) : []),
+      ...(patch.body && next.grid ? (['cells'] as const) : []),
+    ];
+    s.whenDrawn(() => {
+      drafts.delete(draft);
+      applyCodePatch(draft, patch, reads);
+    });
+  }
+
+  /** Apply a code editor's patch to the node as the latest drawn source has it. */
+  function applyCodePatch(
+    draft: CodeDraft,
+    patch: { title?: string; table?: boolean; body?: string[] },
+    reads: (keyof CodeFields)[],
+  ) {
+    if (draft.file !== s.fileSession() || s.shownFile() !== s.fileSession())
+      return toast('Another file is open now, so your code edit was not saved.');
+    const id = draft.id,
+      now = codeFields(id);
+    if (!now) return toast('This code was removed or renamed, so your edit was not saved.');
+    if (reads.some(k => now[k] !== draft.base[k]))
+      return toast('This code changed while you edited it, so your edit was not saved.');
+    const table = patch.table ?? now.table;
+    s.transact(table ? 'Edit table' : 'Edit code', d => {
+      const node = findNode(d, id);
+      if (!node?.code || node.code.src) return;
+      if (patch.title !== undefined) node.title = patch.title;
+      // A caption edit leaves the code block as it is.
+      if (!patch.body && patch.table === undefined) return;
+      const toggled = table !== !!node.code.table;
+      const { table: _, cells: __, ...rest } = node.code;
+      node.code = {
+        ...rest,
+        ...(table ? { table: true } : {}),
+        // `table=` sets the wrap default, unless the file sets `wrap=`.
+        ...(toggled && !rest.wrapSet ? { wrap: !table } : {}),
+        ...codeFromBody(patch.body ?? rest.body ?? rest.lines, table, rest.tab),
+      };
+    });
+  }
 
   function startInlineEdit(id: string) {
     if (s.readOnly()) return;
     const text = parseTextId(id) && textValue(s.doc, id);
     if (text !== undefined) {
       finishInlineEdit(true);
-      batch(() => {
-        s.setConnectFrom(null);
-        setInlineDraft(text);
-        s.setInlineEditId(id);
-      });
-      return;
+      return openInline(id, text);
     }
     const entity = findNode(s.doc, id) ?? findGroup(s.doc, id) ?? findEdge(s.doc, id);
     if (!entity) return;
-    // A code node's body is edited in the source, not on the canvas.
-    if ('code' in entity && entity.code) return;
+    // A code node's body opens in the code editor: a cell grid for a table.
+    if ('code' in entity && entity.code) return startCodeEdit(id);
     finishInlineEdit(true);
-    batch(() => {
-      s.setConnectFrom(null);
-      setInlineDraft('label' in entity ? entity.label : entity.title);
-      s.setInlineEditId(id);
-    });
+    openInline(id, 'label' in entity ? entity.label : entity.title);
   }
 
   function finishInlineEdit(save = true) {
     const id = s.inlineEditId();
     if (!id) return;
     s.setInlineEditId(null);
-    if (!save) return;
-    const value = inlineDraft().trim(),
+    const opened = inlineOpen;
+    inlineOpen = null;
+    if (!opened) return;
+    if (!save) return void drafts.delete(opened);
+    const value = inlineDraft().trim();
+    // Like a code save, a label save runs against the latest drawn source: while a revision is
+    // laid out it waits, then checks that the file did not change the label meanwhile.
+    s.whenDrawn(() => {
+      drafts.delete(opened);
+      saveInline(opened, value);
+    });
+  }
+
+  /** Save a finished label edit onto the object as the drawn source has it now. */
+  function saveInline(opened: { id: string; value: string; file: unknown }, value: string) {
+    if (opened.file !== s.fileSession() || s.shownFile() !== s.fileSession())
+      return toast('Another file is open now, so your label edit was not saved.');
+    const id = opened.id,
       text = parseTextId(id);
+    const changed = () =>
+      toast('This label changed while you edited it, so your edit was not saved.');
     if (text) {
-      if (textValue(s.doc, id) !== value)
+      const now = textValue(s.doc, id);
+      if (now !== undefined && now !== value) {
+        if (now !== opened.value) return changed();
         s.transact(`Edit ${TEXT_NAMES[text.kind]}`, d => setTextValue(d, id, value));
-      // An emptied note or legend row is gone, and later ones move up an index.
-      if (!value) s.clearSelection();
+      }
+      // An emptied note or legend row is gone, and later ones move up an index: a selected one
+      // of them no longer names what it did.
+      if (!value && s.selectedText() && parseTextId(s.selectedText()!)?.kind === text.kind)
+        s.clearSelection();
       return;
     }
     const edge = findEdge(s.doc, id);
     if (edge) {
-      if (edge.label !== value) s.transact('Edit label', d => edits.setEdgeLabel(d, id, value));
+      if (edge.label === value) return;
+      if (edge.label !== opened.value) return changed();
+      s.transact('Edit label', d => edits.setEdgeLabel(d, id, value));
       return;
     }
     const object = findNode(s.doc, id) ?? findGroup(s.doc, id);
-    if (object && object.title !== (value || 'Untitled'))
-      s.transact('Edit label', d => edits.setTitle(d, id, value));
+    if (!object || object.title === (value || 'Untitled')) return;
+    if (object.title !== opened.value) return changed();
+    s.transact('Edit label', d => edits.setTitle(d, id, value));
   }
 
   // A registered handler, not a reactive read.
@@ -127,6 +356,15 @@ export function createActions(s: EditorPart & DocumentPart & ScenePart & LayoutP
   // --- Creating objects ------------------------------------------------------------------------
 
   function addNode(partial: edits.NewNode = {}, at: Point = s.canvasCenter(), edit = false) {
+    // A timeline or one of its bands has no room for an undated box; a row is a dated source line.
+    const parent = partial.parentId ?? 'root';
+    if (
+      s.doc.layout.timelines?.some(t => t.scope === parent) ||
+      (parent !== 'root' && onTimeline(s.doc, parent))
+    ) {
+      toast('Timelines place rows by their dates. Add a row as a dated line in the source.');
+      return '';
+    }
     let id = '';
     s.transact('Add shape', d => {
       id = edits.addNode(d, partial, at);
@@ -171,6 +409,14 @@ export function createActions(s: EditorPart & DocumentPart & ScenePart & LayoutP
     if (ids[0] && isEdge(s.doc, ids[0]) && !from && !sibling && !at) return insertStep(ids[0]);
     const source = from || ids.find(id => findNode(s.doc, id)) || null,
       container = ids.find(id => findGroup(s.doc, id));
+    // A timeline places rows by their dates, so a box can't be added beside or inside one; a
+    // new row is a dated line in the source.
+    const dated = (id: string | null | undefined) =>
+      !!id && (onTimeline(s.doc, id) || !!s.doc.layout.timelines?.some(t => t.scope === id));
+    if (dated(source) || (!source && dated(container))) {
+      toast('Timelines place rows by their dates. Add a row as a dated line in the source.');
+      return;
+    }
     let parentId: string | null | undefined;
     let target = at;
     if (target) {
@@ -182,6 +428,12 @@ export function createActions(s: EditorPart & DocumentPart & ScenePart & LayoutP
       const p = s.doc.layout.nodes[container],
         pad = edits.containerPadding(s.doc, container);
       target = { x: p.x + pad + 82, y: p.y + pad + 56 };
+    }
+    // With nothing to grow from, the new shape lands in its drop target or the root: never in a
+    // timeline or a band.
+    if (!source && dated(parentId ?? 'root')) {
+      toast('Timelines place rows by their dates. Add a row as a dated line in the source.');
+      return;
     }
     let id = '';
     s.transact(sibling ? 'Add sibling branch' : 'Add connected shape', d => {
@@ -383,6 +635,8 @@ export function createActions(s: EditorPart & DocumentPart & ScenePart & LayoutP
     id = selectionRoots(s.doc, s.selection()).find(id => isGroup(s.doc, id)),
   ) {
     if (!id || !isGroup(s.doc, id)) return;
+    // A band's rows are drawn by its timeline, so a band never collapses on its own.
+    if (onTimeline(s.doc, id)) return;
     const before = frameRect(s.doc, s.geometry, id);
     // A file never stores which containers are collapsed: there it is a view, like the camera,
     // and needs no translation, recompile or save.
@@ -644,6 +898,14 @@ export function createActions(s: EditorPart & DocumentPart & ScenePart & LayoutP
     setTool,
     startInlineEdit,
     finishInlineEdit,
+    codeEditId,
+    codeEditToken,
+    codeDraft,
+    startCodeEdit,
+    finishCodeEdit,
+    commitCodeEdit,
+    onCodeSave,
+    addTable,
     addNode,
     addEdge,
     completeConnection,

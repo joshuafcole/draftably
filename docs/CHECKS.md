@@ -1,5 +1,15 @@
 # Checks
 
+## Pull requests and nightly review
+
+The required `check` job uses one runner. It checks changesets and language documentation against the PR's actual base, then runs `pnpm check:source` and `pnpm test:unit`. A newer push cancels the older run for that PR.
+
+**Nightly proof review** runs on main at 07:17 UTC. Start it early with `gh workflow run nightly.yml --ref main`. The Actions run contains the suite results, the benchmark table, and a diagram-quality review. Open the **diagram-review** summary for the baseline and changed drawings. Its artifact includes the full comparison and a visual review. The first sweep uses the parent commit. Later sweeps compare with the last successful sweep on the same branch that is an ancestor of the tested commit.
+
+To investigate a failure, open **findings**, follow the failed job, and use its commit and failed step. Matrix suite summaries include the install, build, browser set, shard, and exact command. Suite failures get one repeat and both logs go in the artifact. A pass on the second attempt remains visible for investigation. Re-run only failed jobs at the same commit with `gh run rerun RUN_ID --failed`.
+
+The npm publication checks the release candidate. The Worker deployment verifies the service boundary before running migrations.
+
 ## Automated
 
 ```sh
@@ -35,6 +45,13 @@ makes every n-th group of comparisons. The runner merges the reports and fails w
 missing. `--jobs N` sets the number of shares. Each suite still runs alone with `node`, and
 `node tests/engine-parity.ts` makes all 320 comparisons in one process (about 55 seconds). Two
 comparisons take 10 seconds each, so more cores do not bring a run below about 15 seconds.
+
+`pnpm test:edits` (`tests/edit-roundtrip.test.ts`, about 80 seconds, in `pnpm release:check`)
+applies every editor action in its `ACTIONS` list to a node, a group and a link of every example,
+in file mode. The file the edit saves must draw the same objects, captions, members, links and
+color the browser showed, or the edit is refused with a message. `KNOWN` lists the edits that
+still disagree; a fixed one fails the run until it leaves the list. Add a new editor action to
+`ACTIONS`.
 
 `tests/engine-helpers.test.ts` (Vitest) checks pure helpers of the layout and routing engines:
 topology, settings, targets, path geometry, ports, conflicts and the heaps.
@@ -81,7 +98,20 @@ seeds, so an equal digest proves a speedup changed no drawing. Keep the default 
 compare digests. Add `--quality quick|full`, `--only <name>`, `--out <file>` and
 `--compare <file>` for a before → after table.
 
-CI runs it once per change as a non-blocking `bench` job and puts the table in the job summary.
+`pnpm bench:route` builds the runtime and times `route()` from `@draftably/runtime/route` on seeded
+schema drawings: 30 cards in five fixed columns and 10, 30 or 60 lines between their rows, in
+`quick` and `full`. It fails when a line runs through a card under `avoidNodes: 'strict'`, misses
+its row, or draws differently for the same input. It also prints the entry's minified size.
+
+The nightly sweep runs three repetitions, puts the timing table in the benchmark job summary, and uploads its measurements.
+
+`pnpm bench:route:resize` compares twelve column resizes on each of the five schemas per line count.
+A separate process draws each full reference. The command checks row anchors, card clearance, weighted routing cost, and shared length between lines with no common card.
+It prints median, p95, and maximum call time. It saves every comparison in `tmp/route-resize/replay.json`.
+Pass `--holdout` for five confirmation seeds or `--independent` for sixty separated rows.
+Add `--compact` to measure the experimental grid. Combine it with `--wide` for five reserved seeds and twelve width and pitch changes.
+Compact results are under `tmp/compact-grid/`. Add `--picture --frame=60/701/1` to reproduce a specific frame with its preceding route history.
+Pass `--picture` to generate both SVGs for the [60-line comparison](intent/route-speed/RESIZE.md#60-line-comparison).
 Performance PRs paste a before → after table.
 
 ### Host contract budgets
@@ -253,6 +283,23 @@ The viewer pack check also builds the diagram element example. `pnpm prove:eleme
 checks its real worker, source updates, fallback, removal and reconnection,
 keyboard controls, narrow layout, and isolation from host styles.
 
+## Render service
+
+[SERVICE.md](SERVICE.md) describes the service.
+
+`pnpm prove:service-boundary` (about 20 s, in CI) starts the render service in local workerd on a
+fresh D1. It sends the same inputs through an anonymous and a keyed GET image URL, `POST
+/v1/render`, the MCP tool `render_diagram` and a short link. Each input must give the same image
+bytes or the same error code and status everywhere, and the same price: 1 credit for SVG, 2 for
+PNG, nothing for a cache hit or a bad source. A wrong key gets 401 on every route, also for a
+cached image, and a body over 256 KB gets 413. Every transport reads its input through
+`readRequest()` in `packages/service/src/request.ts`; a new transport must too, and must join this
+proof.
+
+`pnpm prove:service` (about 5 minutes, not in CI) draws every tracked `.draft` and Mermaid input
+through the service and compares it with the runtime and the CLI. It also covers credits, OAuth,
+sign-in, Stripe and short links. `--base <url>` checks a deployed service.
+
 ## The public site
 
 `pnpm docs:assets` refreshes the comparison study's published sources, supporting documents and
@@ -260,7 +307,7 @@ download ZIP from the originals. Commit the generated files with any study chang
 `tests/site-downloads.test.ts` rejects stale copies or a stale ZIP during `check:fast` and opens
 the archive with `unzip` (included on macOS and the Ubuntu CI runner).
 
-`pnpm site:build && pnpm prove:site` serves `dist-site/` the way GitHub Pages does and drives it in
+`pnpm site:build && pnpm prove:site` serves `dist-site/` the way the site Worker does (a 404 page for missing paths) and drives it in
 Chromium with real clicks and keys. It covers the links between surfaces, narrow Playground panes,
 docs overlays, export blocking, reopening an exported image, and a failed module load. Direct URLs
 miss most of these failures, so a journey clicks what a visitor clicks. Pass a word from a journey's
@@ -341,16 +388,100 @@ rules and the round loop are in
 - `--baseline tmp/audit/rN-1` adds before/after `compare-*.png` sheets for PR screenshots.
 
 To measure a fix, use `pnpm audit:compare` instead of hand-built baselines, corpus copies and
-diff scripts. It audits the corpus, the held-out diagrams and `examples/` against
+diff scripts. It audits the corpus, the held-out diagrams, `examples/` and the issue
+reproductions (`docs/intent/diagram-quality/issues/`) against
 `origin/main` and against the working tree, in parallel. Both sides use this checkout's audit
 script and inputs, so only the engine differs. It then prints `compare.md`: mean defect index
 per set, the issue kinds whose counts changed, and the renders that moved most.
 
-- `--base <ref>`, `--sets corpus,heldout,examples`, `--only slug,slug`, and `--shots` for the
+- `--base <ref>`, `--sets corpus,heldout,examples,issues`, `--only slug,slug`, `--gate` (below),
+  and `--shots` for the
   images and before/after `compare-*.png` sheets (slower). Output goes to `tmp/audit/compare/`
   (`--out` to change it).
 - The base ref is checked out once into `tmp/audit-base/<sha>`, and its results are cached
   there, so later runs only audit the working tree.
+- A full run of all four sets takes about two minutes. Run it in the background.
+
+### Edge runs along node borders
+
+Run `pnpm audit:node-border tmp/audit/compare/head --check` after a diagram comparison.
+The command checks the painted SVGs against their saved metrics. It lists the edge, node, side,
+coordinates, and length of each parallel run. An edge can enter or leave a node at one point.
+A positive-length run fails when its centerline follows the border or its stroke touches the border stroke.
+Parallel runs with a visible gap under 15 drawing units appear in the report for inspection.
+The check measures horizontal and vertical outline sections. A single tangent point on a curved corner is outside its scope.
+
+### Ratchet gate for heuristic changes
+
+A PR that changes layout, routing, port or label heuristics must not make the diagrams that
+people draw worse. Most real diagrams are small flat flows, so a small rise on a rare, large
+diagram can be a fair price for a gain on the common shapes. `pnpm audit:compare --gate` weighs
+each render by how often its shape occurs, checks these rules against the base ref, prints PASS,
+WARN or FAIL for each rule, and exits 1 when a rule fails:
+
+| Rule                  | Pass condition                                                                                                                                                                         |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hard defects          | No new `node-overlap`, `edge-through-node`, `clipped`, `label-on-node`, `label-overlap`, `label-through-text` or `expectation-failed` in any render of any set, and no new build error |
+| Weighted mean DI      | Pooled over population, corpus, heldout and examples, the weighted mean rises by at most 0.05. This is the main rule                                                                   |
+| Weighted mean per set | Population and heldout each rise by at most 0.05. Corpus and examples print WARN, because the main rule covers them                                                                    |
+| Mean DI, issues       | The issues set falls. Unchanged prints WARN: a PR that targets an issue must lower it                                                                                                  |
+| Each issue kind       | Counted by weight over the pooled sets, each kind (with `crossing` and `back-edge`) rises by at most max(1, 5% of its weighted base count)                                             |
+| Each render           | A render may rise by 1.0 × (median bucket share ÷ its bucket's share), from 0.5 to 4 DI. Common shapes get 0.5; a rare XL drawing gets up to 4                                         |
+
+- Held-out is the overfitting guard. A change that helps the corpus and the issues but hurts
+  held-out fails.
+- A failing rule is allowed only with the review page and a written reason in the PR. Run with
+  `--review` and attach captures of the renders the rule names.
+- Every heuristic PR pastes the `--gate` output (the Gate table and the top 5 movers each way by
+  weighted impact) in its body, with review captures of the top movers.
+- Measure against `origin/main`, not against a sibling branch. When parallel PRs land, the next
+  PR's gate measures against the merged result, so the ratchet holds for the combined change.
+- The baseline for the 2026-11-20 issue sweep is main at `927f0839`:
+  [rounds/2026-11-20-issue-sweep.md](intent/diagram-quality/rounds/2026-11-20-issue-sweep.md).
+  Compare the final combined result against it with `--base 927f0839`.
+
+```bash
+pnpm audit:compare --gate --review
+```
+
+`--review` writes `review.html` and `review.pdf` in the output folder. They show base and head
+side by side for every render whose drawing or DI changed, grouped by bucket (most common first)
+and sorted by weighted impact (DI change × weight), with both gates' verdicts at the top.
+
+### Frequency weights
+
+**Population.** `pnpm audit:population` collects every `.draft` file, ` ```draft ` fence and
+Mermaid flowchart fence (converted with `draftably import`) in the repos under `~/Projects` that
+Byron owns. It skips `node_modules`, worktrees, build output, exact duplicates, the examples, the
+audit sets and test fixtures, so only real docs diagrams count. `--write` saves them as the
+`population` set in [intent/diagram-quality/population/](intent/diagram-quality/population/),
+with the bucket counts in `weights.json`. Diagrams from private repos keep their shape, but each
+label, title, id and link gets a placeholder of the same length. Run it again when the repos gain
+diagrams, and commit the result.
+
+**Buckets.** A diagram's bucket is its size (S up to 8 boxes, M up to 16, L up to 32, XL more),
+its group nesting (flat, groups, nested) and its recipe family (flow, stack, sequence, lanes,
+organic), for example `S·flat·flow`. The audit writes each render's bucket into `metrics.json`
+as `shape`. On 2026-11-20, 118 docs diagrams gave `S·flat·flow` 36%, `M·flat·flow` 33%,
+`S·groups·flow` and `M·groups·flow` 9% each, and ten rare buckets the last 13%.
+
+**Weights.** A render's weight is its bucket's share of the population, split over the renders
+in that bucket, so a bucket's renders together carry its share. A bucket that no docs diagram
+falls in counts as half a diagram. Weights average 1 over the renders they cover. `compare.md`
+shows each set's weighted mean DI beside its flat mean.
+
+### Flat gate
+
+`--gate=flat` runs the rules the gate used before the weights, over corpus, heldout, examples
+and issues only. Every render weighs the same:
+
+| Rule             | Pass condition                                                                                                                      |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Hard defects     | As above, without the population set                                                                                                |
+| Mean DI, guarded | Corpus, heldout and examples each rise by at most 0.05                                                                              |
+| Mean DI, issues  | As above                                                                                                                            |
+| Each issue kind  | Summed over corpus, heldout and examples, each kind (with `crossing` and `back-edge`) rises by at most max(1, 5% of its base count) |
+| Each render      | No render's defect index rises by more than 1.0                                                                                     |
 
 ## Screenshots
 

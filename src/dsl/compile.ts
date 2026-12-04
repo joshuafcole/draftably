@@ -28,8 +28,21 @@ import {
   textHeight,
   titleHeight,
   wrapTitle,
+  iconLift,
+  iconRoom,
 } from '../model/labels';
+import {
+  loadAllIconSets,
+  loadIcons,
+  loadIconSet,
+  splitIcon,
+  suggestIcons,
+  type IconData,
+} from '../model/iconify';
 import { cellsBandFor, layoutCells, layoutUnits } from './cells';
+import { rowSize } from '../model/table';
+import { layoutTimeline, onChartEdges } from './timeline';
+import type { PlacedTimeline, TimelinePlan } from '../model/timeline';
 import { marginNoteRoom, marginNotes } from '../model/note';
 import { activationSpans, eventRows, labelSlot, laneCentres, type Hold } from './sequence-layout';
 import { defaultShapeSize } from '../model/styles';
@@ -58,6 +71,8 @@ import {
   contentOrigin,
 } from './frame';
 import { projectScene } from './project';
+import { arrangeMindmap, withMindmaps } from './mindmap';
+import { arrangeOrgchart, chartEdges, orgPlans, withOrgcharts } from './orgchart';
 import { placePortals, splitPortals, type PortalSplit } from './portals';
 import { legendNotes, settleLegendShades } from './legend-notes';
 import {
@@ -155,6 +170,10 @@ export interface Scene {
   cells: Map<string, CellsChrome>;
   /** Sequence diagrams: the panel they are drawn on and their phases' row bands. */
   sequence?: SequenceLayout;
+  /** Timelines: each timeline scope's drawing as one display list (`dsl/timeline.ts`). */
+  timelines?: PlacedTimeline[];
+  /** Data of the icons the file names, by name; set by `compile`. */
+  icons?: Record<string, IconData>;
 }
 
 type Item = ModelObject & { w: number; h: number };
@@ -169,8 +188,69 @@ const round = (n: number) => Math.round(n);
 
 /** `files` holds the text of the files `src=` names; see `CodeFiles`. */
 export async function compile(source: string, files?: CodeFiles): Promise<Scene> {
-  const m = parseModel(source, files),
-    root = m.layouts.find(l => l.scope === 'root' && l.fit);
+  const m = withOrgcharts(withMindmaps(parseModel(source, files)));
+  return withIcons(await compileFit(m), m);
+}
+
+/**
+ * The scene with the data of every icon the file names, so each renderer draws from the diagram
+ * alone. An icon no set has warns, with the closest names; its box keeps the room it reserved.
+ */
+async function withIcons(scene: Scene, m: Model): Promise<Scene> {
+  const uses = iconUses(m);
+  if (!uses.length) return scene;
+  const icons: Record<string, IconData> = await loadIcons(uses.map(u => u.name)),
+    missing = uses.filter(u => !icons[u.name]);
+  if (missing.length) await loadAllIconSets();
+  for (const u of missing) {
+    const { prefix, icon } = splitIcon(u.name),
+      near = suggestIcons(u.name).map(n => `\`${n}\``);
+    scene.diagnostics.push({
+      level: 'warning',
+      code: 'unknown-icon',
+      message:
+        ((await loadIconSet(prefix))
+          ? `No icon \`${icon}\` in ${prefix}.`
+          : `No icon set \`${prefix}\` is installed. Add it with \`pnpm add -D @iconify-json/${prefix}\`.`) +
+        (near.length
+          ? ` Did you mean ${near.join(' or ')}?`
+          : ' Run `draftably icons <word>` to search.'),
+      line: u.line,
+      ids: u.ids,
+    });
+  }
+  return { ...scene, icons };
+}
+
+/**
+ * Add icons a worker could not load to a scene, from the sets this thread can read (the editor
+ * reads a local server's installed sets), and drop their warnings. The scene as it was when every
+ * icon is there or none is found.
+ */
+export async function completeIcons(scene: Scene): Promise<Scene> {
+  const uses = iconUses(scene.model).filter(u => !scene.icons?.[u.name]);
+  if (!uses.length) return scene;
+  const found = await loadIcons(uses.map(u => u.name)),
+    names = new Set(Object.keys(found));
+  if (!names.size) return scene;
+  const fixed = new Set(uses.filter(u => names.has(u.name)).map(u => u.line));
+  return {
+    ...scene,
+    icons: { ...scene.icons, ...found },
+    diagnostics: scene.diagnostics.filter(d => d.code !== 'unknown-icon' || !fixed.has(d.line!)),
+  };
+}
+
+/** Each icon a file names, with its line and object. */
+const iconUses = (m: Model) => [
+  ...m.objects.flatMap(o => (o.icon ? [{ name: o.icon, line: o.line, ids: [o.id] }] : [])),
+  ...(m.appearance.legend ?? []).flatMap((e, i) =>
+    e.icon ? [{ name: e.icon, line: m.legendLines[i], ids: [] as string[] }] : [],
+  ),
+];
+
+async function compileFit(m: Model): Promise<Scene> {
+  const root = m.layouts.find(l => l.scope === 'root' && l.fit);
   if (!root?.fit) return compileModel(m);
   // `fit=`: lay the drawing out each way it can read and fold, and keep the one whose shape is
   // closest to the target. The file as written goes first, so it wins a tie.
@@ -193,7 +273,7 @@ export async function compile(source: string, files?: CodeFiles): Promise<Scene>
   });
   // A stated direction holds, so fit= can only fold. Say so when that leaves the drawing much
   // wider than the target; taller is fine in a page column.
-  if (root.direction !== 'auto' && aspectOf(best.scene) > target * 1.5)
+  if (root.direction !== 'auto' && !root.orgchart && aspectOf(best.scene) > target * 1.5)
     best.scene.diagnostics.push({
       level: 'warning',
       code: 'fit-direction',
@@ -274,7 +354,12 @@ function fitVariants(root: ModelLayout) {
   const out: Array<{ label: string; layout: Partial<ModelLayout> }> = [
     { label: `as written (${reads(root)})`, layout: {} },
   ];
-  if (['lanes', 'sequence', 'cells'].includes(root.algorithm) && !root.engine) return out;
+  // An org chart meets fit= itself, by stacking rows of leaves (`arrangeOrgchart`).
+  if (
+    (['lanes', 'sequence', 'cells', 'timeline'].includes(root.algorithm) && !root.engine) ||
+    root.orgchart
+  )
+    return out;
   // A stated direction holds, so the search has only folding left to try.
   const directions = root.direction === 'auto' ? (['right', 'down'] as const) : [root.direction];
   for (const direction of directions)
@@ -295,7 +380,7 @@ function fitVariants(root: ModelLayout) {
  * (they never add errors). Engine-governed scopes keep their built-in recipe in the result.
  */
 export function checkSource(source: string, files?: CodeFiles): Scene {
-  const full = parseModel(source, files),
+  const full = withOrgcharts(withMindmaps(parseModel(source, files))),
     split = splitPortals(full),
     m = split?.inner ?? full;
   const flat = dissolved(m);
@@ -340,9 +425,10 @@ const SEQ_TOP = 24,
  */
 function participantWidth(o: SceneObject, look: ResolvedAppearance) {
   const text = Math.ceil(measureText(o.label, look.title));
-  if (o.label.includes('\n') || titleArea(o.shape, o.w, o.h, look).width < text) return o.w;
+  if (o.label.includes('\n') || titleArea(o.shape, o.w, o.h, look, iconRoom(o)).width < text)
+    return o.w;
   let w = SEQ_MIN_W;
-  while (w < o.w && titleArea(o.shape, w, o.h, look).width < text) w += 4;
+  while (w < o.w && titleArea(o.shape, w, o.h, look, iconRoom(o)).width < text) w += 4;
   return Math.min(w, o.w);
 }
 
@@ -353,8 +439,10 @@ function participantWidth(o: SceneObject, look: ResolvedAppearance) {
 function participantHeader(o: SceneObject, look: ResolvedAppearance): SceneObject {
   const w = participantWidth(o, look);
   if (o.shape !== 'box' && o.shape !== 'pill') return { ...o, w };
-  const lines = wrapTitle(o.label, titleArea(o.shape, w, o.h, look).width, look),
-    h = Math.ceil(textHeight(lines, look) + 2 * Math.min(look.paddingY, SEQ_HEADER_PAD));
+  const lines = wrapTitle(o.label, titleArea(o.shape, w, o.h, look, iconRoom(o)).width, look),
+    h = Math.ceil(
+      textHeight(lines, look) + iconLift(o) + 2 * Math.min(look.paddingY, SEQ_HEADER_PAD),
+    );
   return { ...o, w, h: Math.min(o.h, h) };
 }
 
@@ -679,6 +767,7 @@ function dissolved(m: Model): Model {
     objects: m.objects
       .filter(o => !o.frame)
       .map(o => ({ ...o, parent: layoutParent(by, o.id), soft: chain(o.id) })),
+    dissolvedGroups: m.objects.filter(o => o.frame),
   };
 }
 
@@ -915,7 +1004,8 @@ const NEUTRALS = new Set(['slate', 'stone']);
  */
 function paletteNotes(m: Model): Diagnostic[] {
   const notes: Diagnostic[] = [];
-  const named = m.objects.filter(o => o.color !== 'auto');
+  // A mind map's branch colors mark branches, not roles, so they are left out.
+  const named = m.objects.filter(o => o.color !== 'auto' && !o.branch);
   // Neutrals frame things; only accent families compete for meaning.
   const families = [...new Set(named.map(o => o.color))].filter(f => !NEUTRALS.has(f));
   if (families.length > MANY_FAMILIES)
@@ -988,11 +1078,50 @@ async function engineArrangement(m: Model): Promise<Map<string, Pos & Size> | un
   // names; only the file steers layout.
   const alias = new Map(authoredOrder(m).map((id, i) => [id, `o${String(i).padStart(6, '0')}`])),
     original = new Map([...alias].map(([id, a]) => [a, id]));
-  const loose = new Set(m.edges.filter(e => e.constraint === false).map(e => e.id));
+  const loose = new Set(m.edges.filter(e => e.constraint === false).map(e => e.id)),
+    cross = new Set(m.edges.filter(e => e.offTree).map(e => e.id));
   let doc = renamed(projectScene(plain), alias);
-  // `constraint=false` edges are drawn, but the engines neither rank nor pull by them.
-  doc = { ...doc, graph: { ...doc.graph, edges: doc.graph.edges.filter(e => !loose.has(e.id)) } };
+  // `constraint=false` edges are drawn, but the engines neither rank nor pull by them. A mind-map
+  // link to a topic off the tree stays as an undirected link, so the topic sits beside its end.
+  doc = {
+    ...doc,
+    graph: {
+      ...doc.graph,
+      edges: doc.graph.edges
+        .filter(e => !loose.has(e.id) || cross.has(e.id))
+        .map(e => (cross.has(e.id) ? { ...e, directed: false } : e)),
+    },
+  };
+  let drawn: Map<string, { w: number; h: number }> | undefined;
+  const stacked = new Set<string>();
   for (const l of engines) {
+    if (l.mindmap) {
+      const scope = l.scope === 'root' ? undefined : alias.get(l.scope);
+      doc = arrangeMindmap(doc, scope, alias.get(l.mindmap)!, axisOf(l) === 'down');
+      continue;
+    }
+    if (l.orgchart) {
+      const scope = l.scope === 'root' ? undefined : alias.get(l.scope),
+        aides = new Set(m.objects.filter(o => o.role === 'assistant').map(o => alias.get(o.id)!));
+      // An org chart is placed by its people's drawn size: a stacked column is tighter than a
+      // slot's spill allows.
+      drawn ??= new Map(
+        layoutModel({ ...m, hints: m.hints.filter(h => h.type === 'size') }).objects.map(o => [
+          alias.get(o.id)!,
+          { w: o.w, h: o.h },
+        ]),
+      );
+      const placed = arrangeOrgchart(doc, scope, alias.get(l.orgchart.root)!, {
+        leaves: l.orgchart.leaves,
+        fit: l.fit,
+        assistants: aides,
+        sizes: drawn,
+        clearance: m.routing.clearance ?? 10,
+      });
+      doc = placed.doc;
+      for (const id of placed.stacked) stacked.add(original.get(id)!);
+      continue;
+    }
     const settings = LayoutLab.settings({
       ...doc.settings,
       algorithm: l.engine!.algorithm,
@@ -1014,13 +1143,18 @@ async function engineArrangement(m: Model): Promise<Map<string, Pos & Size> | un
     });
     doc = result.document;
   }
-  return new Map(
+  const out = new Map(
     Object.entries(doc.layout.nodes).map(([id, r]) => [
       original.get(id) ?? id,
       { x: r.x, y: r.y, w: r.w, h: r.h },
     ]),
   );
+  if (stacked.size) orgStacked.set(out, stacked);
+  return out;
 }
+
+/** The org-chart managers whose leaves stack, by the arrangement that placed them. */
+const orgStacked = new WeakMap<Map<string, Pos & Size>, Set<string>>();
 
 /** Object ids in file order, each scope's children reordered by its `order` line. */
 function authoredOrder(m: Model): string[] {
@@ -1095,8 +1229,9 @@ const GROUP_TITLE_STRETCH = 1.25;
  * a line for each extra line instead.
  */
 function titleFit(title: string, inner: number, look: ResolvedAppearance) {
-  const full = Math.ceil(measureText(title, look.groupTitle)) + GROUP_TITLE_CHROME;
-  let w = Math.max(inner, GROUP_TITLE_WIDTH);
+  const full = Math.ceil(measureText(title, look.groupTitle)) + GROUP_TITLE_CHROME,
+    piece = Math.ceil(widestPiece(title, look.groupTitle)) + GROUP_TITLE_CHROME;
+  let w = Math.max(inner, Math.min(GROUP_TITLE_WIDTH, piece));
   if (full <= w * GROUP_TITLE_STRETCH) return { w: full, lines: 1 };
   const lines = () => wrapLines(title, w - GROUP_TITLE_CHROME, look.groupTitle, true).length;
   while (lines() > GROUP_TITLE_LINES && w < full) w += 8;
@@ -1121,6 +1256,7 @@ interface LabelRoom {
   b: string;
   w: number;
   h: number;
+  direct?: boolean;
 }
 
 function labelRoom(a: string, b: string, label: string, look: ResolvedAppearance): LabelRoom {
@@ -1174,7 +1310,8 @@ function fitWidth(o: ModelObject, base: { w: number; h: number }, look: Resolved
       ...rows.map((l, i) => measureText(l, type(i))),
     );
   let w = base.w;
-  while (titleArea(o.shape, w, base.h, look).width < need && w < base.w * MAX_GROW) w += 4;
+  while (titleArea(o.shape, w, base.h, look, iconRoom(o)).width < need && w < base.w * MAX_GROW)
+    w += 4;
   return Math.min(w, base.w * MAX_GROW);
 }
 
@@ -1199,8 +1336,9 @@ export function leafSize(
   const base = defaultShapeSize(o.shape);
   if (o.shape === 'diamond') return diamondSize(o, size, base, look);
   const w = size?.width ?? fitWidth(o, base, look);
-  const area = titleArea(o.shape, w, size?.height ?? base.h, look),
-    text = textHeight(wrapTitle(o.label, area.width, look), look);
+  // An icon before the title narrows its line; a tile icon over it adds to its height.
+  const area = titleArea(o.shape, w, size?.height ?? base.h, look, iconRoom(o)),
+    text = textHeight(wrapTitle(o.label, area.width, look), look) + iconLift(o);
   if (size?.height !== undefined)
     return { w, h: size.height, overflow: text > area.maxHeight + 0.5 };
   return {
@@ -1354,7 +1492,8 @@ export function foldRanks(
     aspect = FOLD_ASPECT,
     fewest = 4,
     room = axis === 'right' ? RENDER_CONTEXT.width : RENDER_CONTEXT.height,
-  }: { aspect?: number; fewest?: number; room?: number } = {},
+    ordered = false,
+  }: { aspect?: number; fewest?: number; room?: number; ordered?: boolean } = {},
 ): { positions: Map<string, Pos>; fold?: Fold } {
   const byId = new Map(items.map(n => [n.id, n]));
   const along = axis === 'right' ? 'x' : 'y',
@@ -1521,6 +1660,56 @@ export function foldRanks(
     }
     return out;
   };
+  /**
+   * Sibling branches that end a band, all from one source, are ordered so the ones whose edges
+   * wrap into the next band come last across, nearest the gap the wrap lines run along. The one
+   * that wraps to the earliest box in the next band goes last, so its return lane passes outside
+   * the others and no wrap line crosses a sibling's edge. Their slots stay where they were.
+   */
+  const wrapLast = (bands: Array<typeof blocks>, at: Map<string, Pos>) => {
+    let out = at;
+    for (const [k, band] of bands.entries()) {
+      const next = bands[k + 1];
+      if (!next) continue;
+      const later = new Set(bands.slice(k + 1).flatMap(b => b.flatMap(x => x.ids))),
+        startOf = (id: string) => at.get(id)![along],
+        block = [...band.at(-1)!.ids].sort((a, b) => at.get(a)![across] - at.get(b)![across]),
+        source = (id: string) => {
+          const ins = pairs.filter(([a, z]) => z === id && a !== id).map(([a]) => a);
+          return new Set(ins).size === 1 ? ins[0] : undefined;
+        },
+        wrapTo = (id: string) => {
+          const outs = pairs.filter(([a, z]) => a === id && later.has(z)).map(([, z]) => z);
+          return outs.length ? Math.min(...outs.map(startOf)) : undefined;
+        };
+      // Runs of neighbours across that share one source and have no edges among themselves.
+      for (let i = 0; i < block.length;) {
+        const from = source(block[i]);
+        let j = i + 1;
+        while (from && j < block.length && source(block[j]) === from) j++;
+        const run = block.slice(i, j);
+        i = j;
+        if (run.length < 2 || pairs.some(([a, z]) => run.includes(a) && run.includes(z))) continue;
+        const key = (id: string) => wrapTo(id) ?? Infinity,
+          sorted = [...run].sort((a, b) => key(b) - key(a));
+        if (sorted.every((id, n) => id === run[n])) continue;
+        // Keep the run's start and the gaps between its slots; only the order changes.
+        const gaps = run
+          .slice(1)
+          .map(
+            (id, n) =>
+              at.get(id)![across] - at.get(run[n])![across] - size(byId.get(run[n])!, across),
+          );
+        if (out === at) out = new Map(at);
+        let c = at.get(run[0])![across];
+        for (const [n, id] of sorted.entries()) {
+          out.set(id, { ...at.get(id)!, [across]: c });
+          c += size(byId.get(id)!, across) + (gaps[n] ?? 0);
+        }
+      }
+    }
+    return out;
+  };
   const place = (
     cuts: number[],
     bs: typeof blocks,
@@ -1529,6 +1718,7 @@ export function foldRanks(
     pulls = new Map<string, string>(),
   ) => {
     const bands = bandsOf(cuts, bs);
+    if (!ordered) at = wrapLast(bands, at);
     // A pulled branch lines up across with its source, past any branch already pulled beside it.
     if (pulls.size) {
       at = new Map(at);
@@ -1609,6 +1799,8 @@ export function foldRanks(
   return { positions };
 }
 
+type FoldBox = Pick<SceneObject, 'id' | 'type' | 'x' | 'y' | 'w' | 'h'>;
+
 /**
  * Lanes for a fold's wrap edges. Each edge from one band into the next returns along its own line
  * in the gap between them: out of the band's end, back along the gap, into the next band. The
@@ -1621,24 +1813,25 @@ export function foldRanks(
 function wrapLanes(
   folds: Array<{ scope: string; fold: Fold }>,
   edges: ModelEdge[],
-  byId: Map<string, SceneObject>,
+  byId: Map<string, FoldBox>,
   immediate: (id: string, scope: string) => string | undefined,
   portPitch: number,
+  turns?: { min: number; max: number },
 ): Map<string, Lane> {
   const out = new Map<string, Lane>();
   for (const { scope, fold } of folds) {
     // Bands read right and stack down, so their lanes are level; or read down and stack right.
     // Below, `u` runs along the bands and `v` across them.
     const level = fold.axis === 'right',
-      lo = (o: SceneObject) => (level ? o.y : o.x),
-      hi = (o: SceneObject) => (level ? o.y + o.h : o.x + o.w),
-      start = (o: SceneObject) => (level ? o.x : o.y),
-      end = (o: SceneObject) => (level ? o.x + o.w : o.y + o.h),
-      mid = (o: SceneObject) => (start(o) + end(o)) / 2,
-      middle = (o: SceneObject) => (lo(o) + hi(o)) / 2,
-      overlap = (o: SceneObject, n: SceneObject) => start(o) < end(n) && end(o) > start(n);
+      lo = (o: FoldBox) => (level ? o.y : o.x),
+      hi = (o: FoldBox) => (level ? o.y + o.h : o.x + o.w),
+      start = (o: FoldBox) => (level ? o.x : o.y),
+      end = (o: FoldBox) => (level ? o.x + o.w : o.y + o.h),
+      mid = (o: FoldBox) => (start(o) + end(o)) / 2,
+      middle = (o: FoldBox) => (lo(o) + hi(o)) / 2,
+      overlap = (o: FoldBox, n: FoldBox) => start(o) < end(n) && end(o) > start(n);
     const band = new Map(fold.bands.flatMap((ids, k) => ids.map(id => [id, k] as const))),
-      bandOf = (o: SceneObject) => band.get(immediate(o.id, scope) ?? '');
+      bandOf = (o: FoldBox) => band.get(immediate(o.id, scope) ?? '');
     const leaves = (k: number) =>
       [...byId.values()].filter(o => o.type !== 'group' && bandOf(o) === k);
     for (let k = 0; k + 1 < fold.bands.length; k++) {
@@ -1660,11 +1853,21 @@ function wrapLanes(
             below.some(o => lo(o) < lo(target) && overlap(o, target));
         // A side turn reads only from the end of a row or into its start; otherwise the line
         // would run past a neighbour, so the router draws the edge as it would any other.
-        const row = (o: SceneObject, n: SceneObject) => lo(o) < hi(n) && hi(o) > lo(n);
+        const row = (o: FoldBox, n: FoldBox) => lo(o) < hi(n) && hi(o) > lo(n);
         if (leave && above.some(o => row(o, source) && start(o) >= end(source))) return [];
         if (enter && below.some(o => row(o, target) && end(o) <= start(target))) return [];
         return [{ id: e.id, source, target, leave, enter }];
       });
+      // A hint can pull the bands together; then there is no clear gap to share.
+      if (!wraps.length || bottom - top < (wraps.length + 1) * LANE_PITCH) continue;
+      // Frame sizing needs only the outermost turns. Their order does not affect the extent.
+      if (turns) {
+        const entering = wraps.filter(w => w.enter).length,
+          leaving = wraps.filter(w => w.leave).length;
+        if (entering) turns.min = Math.min(turns.min, entry - (entering - 1) * LANE_PITCH);
+        if (leaving) turns.max = Math.max(turns.max, exit + (leaving - 1) * LANE_PITCH);
+        continue;
+      }
       // Several wraps from one side of a source leave from ports the router spreads from the
       // middle outwards, nearest target first, leaning toward the targets. Their drops cross
       // the lanes unless the lanes follow the same order.
@@ -1682,8 +1885,6 @@ function wrapLanes(
           drop.set(w.id, mid(w.source) + step);
         });
       }
-      // A hint can pull the bands together; then there is no clear gap to share.
-      if (!wraps.length || bottom - top < (wraps.length + 1) * LANE_PITCH) continue;
       // Turns outside the bands nest: the lane nearest the earlier band leaves closest to its
       // end and enters furthest before the next band's start.
       const assign = (order: typeof wraps) => {
@@ -2729,6 +2930,78 @@ function refine(
   scope: string,
   diagnostics: Diagnostic[],
   axis: 'right' | 'down',
+  rooms: LabelRoom[],
+): Map<string, Pos> {
+  if (!rooms.length) return refinePass(items, base, hints, scope, diagnostics, axis, rooms);
+
+  // Compare with ordinary collision placement only when optional label room moved a sibling.
+  // Keep authored positions and the open corridors between facing siblings.
+  const withNotes: Diagnostic[] = [],
+    used = { value: false };
+  const withRoom = refinePass(items, base, hints, scope, withNotes, axis, rooms, used);
+  if (!used.value) {
+    diagnostics.push(...withNotes);
+    return withRoom;
+  }
+  const plainNotes: Diagnostic[] = [];
+  const plain = refinePass(items, base, hints, scope, plainNotes, axis, []);
+  const by = new Map(items.map(n => [n.id, n]));
+  const local = hints.filter(h => 'id' in h && by.has(h.id));
+  const stale = new Set(staleStays(items, base, local, axis));
+  const distance = (a: Pos, b: Pos) => Math.hypot(a.x - b.x, a.y - b.y);
+  const placementWorse = local.some(h => {
+    if ((h.type === 'stay' && !stale.has(h)) || h.type === 'nudge') {
+      const origin = base.get(h.id)!;
+      const target =
+        h.type === 'stay' ? { x: h.x, y: h.y } : { x: origin.x + h.dx, y: origin.y + h.dy };
+      return distance(withRoom.get(h.id)!, target) > distance(plain.get(h.id)!, target) + 0.5;
+    }
+    if (h.type !== 'near' || !by.has(h.ref)) return false;
+    const relative = (positions: Map<string, Pos>) => {
+      const a = positions.get(h.id)!,
+        b = positions.get(h.ref)!;
+      return { x: a.x - b.x, y: a.y - b.y };
+    };
+    return distance(relative(withRoom), relative(plain)) > 0.5;
+  });
+  const corridorWorse = items.some((a, i) =>
+    items.slice(i + 1).some(b =>
+      (['x', 'y'] as const).some(ax => {
+        const size = (n: Item) => (ax === 'x' ? n.w : n.h);
+        const pa = plain.get(a.id)![ax],
+          pb = plain.get(b.id)![ax];
+        const wa = withRoom.get(a.id)![ax],
+          wb = withRoom.get(b.id)![ax];
+        const across = ax === 'x' ? 'y' : 'x';
+        const crossSize = (n: Item) => (across === 'x' ? n.w : n.h);
+        const crossA = plain.get(a.id)![across],
+          crossB = plain.get(b.id)![across];
+        const facing = crossA < crossB + crossSize(b) && crossB < crossA + crossSize(a);
+        if (pa + size(a) <= pb)
+          return wb + size(b) <= wa || (facing && wb - wa - size(a) < pb - pa - size(a) - 0.5);
+        if (pb + size(b) <= pa)
+          return wa + size(a) <= wb || (facing && wa - wb - size(b) < pa - pb - size(b) - 0.5);
+        return false;
+      }),
+    ),
+  );
+  const key = (d: Diagnostic) => `${d.code}:${d.line}:${d.ids.join(',')}`;
+  const errors = new Set(plainNotes.filter(d => d.level === 'error').map(key));
+  const newError = withNotes.some(d => d.level === 'error' && !errors.has(key(d)));
+  const worsened = placementWorse || corridorWorse || newError;
+  diagnostics.push(...(worsened ? plainNotes : withNotes));
+  return worsened ? plain : withRoom;
+}
+
+function refinePass(
+  items: Item[],
+  base: Map<string, Pos>,
+  hints: Hint[],
+  scope: string,
+  diagnostics: Diagnostic[],
+  axis: 'right' | 'down',
+  rooms: LabelRoom[],
+  used?: { value: boolean },
 ): Map<string, Pos> {
   const ids = items.map(n => n.id),
     by = new Map(items.map(n => [n.id, n])),
@@ -2854,13 +3127,15 @@ function refine(
   const variable = (a: 'x' | 'y', id: string) => vars[a].get(uf[a].find(id))!;
   const center = (a: 'x' | 'y', id: string) => variable(a, id).value;
   /** Push `first` to be at least `gap` after `second` on axis `a`. */
-  const separate = (a: 'x' | 'y', first: string, second: string, gap: number) => {
+  const separate = (a: 'x' | 'y', first: string, second: string, gap: number, keep?: string) => {
     const u = variable(a, first),
       w = variable(a, second),
       delta = gap - (u.value - w.value);
     if (delta <= 0.005 || u === w || (u.fixed !== null && w.fixed !== null)) return 0;
     if (u.fixed !== null) w.value -= delta;
     else if (w.fixed !== null) u.value += delta;
+    else if (keep && u.members.includes(keep)) w.value -= delta;
+    else if (keep && w.members.includes(keep)) u.value += delta;
     else {
       const total = u.weight + w.weight;
       u.value += (delta * w.weight) / total;
@@ -2903,12 +3178,24 @@ function refine(
         const cost = (ax: 'x' | 'y') => (ax === 'x' ? ox : oy) + (ax === primary ? 0 : 3);
         const ax = [...choices].sort((p, q) => cost(p) - cost(q))[0],
           d = ax === 'x' ? dx : dy;
-        movement += separate(
-          ax,
-          d >= 0 ? b.id : a.id,
-          d >= 0 ? a.id : b.id,
-          (ax === 'x' ? a.w + b.w : a.h + b.h) / 2 + MIN_GAP,
-        );
+        // Once these siblings must move apart, leave room for their own edge label too.
+        const room =
+          near.get(a.id)?.ref === b.id || near.get(b.id)?.ref === a.id
+            ? MIN_GAP
+            : roomBetween(rooms, a.id, b.id, MIN_GAP, ax === 'x');
+        const first = d >= 0 ? b.id : a.id,
+          second = d >= 0 ? a.id : b.id;
+        const halfSize = (ax === 'x' ? a.w + b.w : a.h + b.h) / 2;
+        movement += separate(ax, first, second, halfSize + MIN_GAP);
+        if (room > MIN_GAP) {
+          const u = variable(ax, first),
+            w = variable(ax, second);
+          const anchored = (v: Variable) => v.members.some(id => intended.has(id));
+          const keep = anchored(u) !== anchored(w) ? (anchored(u) ? first : second) : undefined;
+          const moved = separate(ax, first, second, halfSize + room, keep);
+          if (used && moved > 0) used.value = true;
+          movement += moved;
+        }
       }
     // Group content stays at nonnegative local coordinates so it fits inside the frame; the root
     // has no frame, and clamping there would push anchored objects aside. Pins never move.
@@ -3043,6 +3330,8 @@ export function layoutModel(m: Model, arranged?: Map<string, Pos & Size>, slots 
   // Plan routing channels on the arrangement before refinements, so a pin, drag or nudge never
   // changes the room left for lines elsewhere; then lay out with them.
   const unrefined = { ...m, hints: m.hints.filter(h => h.type === 'size' || h.type === 'order') },
+    onChart = onChartEdges(m),
+    inChart = chartEdges(m),
     planned = layoutPass(unrefined, arranged),
     // Which groups fold is decided on the arrangement before refinements too, so a stay or pin
     // never folds or unfolds a group.
@@ -3052,7 +3341,13 @@ export function layoutModel(m: Model, arranged?: Map<string, Pos & Size>, slots 
       (Math.max(...objects.map(o => o.x + o.w)) - Math.min(...objects.map(o => o.x))) *
       (Math.max(...objects.map(o => o.y + o.h)) - Math.min(...objects.map(o => o.y))),
     channels = trimChannels(
-      planChannels(plain.objects, m.edges, m.routing),
+      // A line a timeline draws on its chart takes no routing channel.
+      // Nor does a line inside an org chart: its people stay where the chart puts them.
+      planChannels(
+        plain.objects,
+        m.edges.filter(e => !onChart.has(e.id) && !inChart.has(e.id)),
+        m.routing,
+      ),
       area(plain.objects),
       c => area(layoutPass(unrefined, arranged, false, c, packFold).objects),
     );
@@ -3068,12 +3363,16 @@ interface PackFold {
 const packFolds = new WeakMap<Scene, PackFold>();
 
 function layoutPass(
-  m: Model,
+  model: Model,
   arranged?: Map<string, Pos & Size>,
   slots = false,
   channels?: Map<string, Channel>,
   packFold?: PackFold,
 ): Scene {
+  // A line a timeline draws on its chart takes no part in ranking, placement or channels: layout
+  // runs on the other lines, and the scene keeps every line (`onChartEdges`).
+  const onChart = onChartEdges(model),
+    m = onChart.size ? { ...model, edges: model.edges.filter(e => !onChart.has(e.id)) } : model;
   /** Only directed, constraining edges impose a reading order. Engines still see undirected links. */
   const ordering = m.edges.filter(e => e.constraint !== false && e.directed !== false),
     // A dashed edge into a box that a solid edge already places is a side input, such as "same
@@ -3103,7 +3402,8 @@ function layoutPass(
   const drawn = new Map<string, { w: number; h: number }>();
   /** The title band of each `cells` group, which holds no inset around its cells. */
   const cellBands = new Map<string, number>(),
-    chrome = new Map<string, CellsChrome>();
+    chrome = new Map<string, CellsChrome>(),
+    timelinePlans = new Map<string, { plan: TimelinePlan; ids: string[]; edges: string[] }>();
   const items = new Map<string, Item>(),
     local = new Map<string, Pos>(),
     bases = new Map<string, Pos>();
@@ -3347,6 +3647,7 @@ function layoutPass(
       kids = [...listed, ...kids.filter(k => !order.ids.includes(k.id))];
     }
     if (layout.algorithm === 'cells') return arrangeCells(scope, kids, layout);
+    if (layout.algorithm === 'timeline') return arrangeTimeline(scope, kids, layout);
     // Theme size and reference size of each leaf; the slot is chosen below.
     const leaves = new Map<string, { look: Size; ref: Size }>();
     const list: Item[] = kids.map(o => {
@@ -3373,6 +3674,15 @@ function layoutPass(
                   ),
                   title = titleFit(o.label, inner, look);
                 if (title.lines > 1) titleLines.set(o.id, title.lines);
+                // A title wider than the content centers the content, so both side insets match.
+                const spare = Math.floor(Math.max(0, title.w - inner) / 2);
+                if (spare)
+                  for (const k of children.get(o.id) ?? []) {
+                    const l = local.get(k.id),
+                      b = bases.get(k.id);
+                    if (l) local.set(k.id, { x: l.x + spare, y: l.y });
+                    if (b) bases.set(k.id, { x: b.x + spare, y: b.y });
+                  }
                 return {
                   w: Math.max(inner, title.w),
                   h: Math.max(
@@ -3481,10 +3791,19 @@ function layoutPass(
         b = immediate(e.target, scope);
       if (!e.label || !a || !b || a === b) return [];
       const own = labelRoom(a, b, e.label, look);
-      if (ref === look) return [own];
+      const direct = e.source === a && e.target === b;
+      if (ref === look) return [{ ...own, direct }];
       const r = labelRoom(a, b, e.label, ref);
-      return [{ a, b, w: Math.max(r.w, own.w - LABEL_RUN), h: Math.max(r.h, own.h - LABEL_RUN) }];
+      return [
+        { a, b, direct, w: Math.max(r.w, own.w - LABEL_RUN), h: Math.max(r.h, own.h - LABEL_RUN) },
+      ];
     });
+    // In a mind map only a link out to a topic off the tree crosses a gap that may widen.
+    const offTree = new Set(
+      m.edges
+        .filter(e => e.offTree)
+        .map(e => `${immediate(e.source, scope)}\0${immediate(e.target, scope)}`),
+    );
     const governing = arranged && governingLayout(m, scope),
       pack = packEngine(scope),
       packGaps = pack ? { node: pack.nodeGap, rank: pack.rankGap, group: groupGap } : undefined,
@@ -3516,7 +3835,8 @@ function layoutPass(
       const look = (n: Item) => (slots ? n : (leaves.get(n.id)?.look ?? n));
       /** Offset down from the slot's top that lines a node up with the rest of its row. */
       const rowTop = new Map<string, number>();
-      if (governing?.engine && axis === 'down' && !slots) {
+      // An org chart lines its rows up by their drawn boxes already (`arrangeOrgchart`).
+      if (governing?.engine && !governing.orgchart && axis === 'down' && !slots) {
         // Nodes only: a group's frame is sized to its content and keeps its place. Two slots
         // share a row when they overlap down the page by over half the shorter one; the row's
         // top is the highest centred top in it.
@@ -3533,12 +3853,14 @@ function layoutPass(
       }
       return new Map(
         list.map(n => {
-          const l = look(n);
+          const l = look(n),
+            // An org chart placed each drawn box's center on its slot's center as arranged.
+            slot = (governing?.orgchart && !slots && arranged?.get(n.id)) || n;
           return [
             n.id,
             {
-              x: centre.x ? (n.w - l.w) / 2 : 0,
-              y: rowTop.get(n.id) ?? (centre.y ? (n.h - l.h) / 2 : 0),
+              x: centre.x ? (slot.w - l.w) / 2 : 0,
+              y: rowTop.get(n.id) ?? (centre.y ? (slot.h - l.h) / 2 : 0),
               w: l.w,
               h: l.h,
             },
@@ -3570,7 +3892,19 @@ function layoutPass(
               anchor,
             )
           : governing?.engine && list.every(n => arranged!.has(n.id))
-            ? fromEngine(list, arranged!, axisOf(governing), with_)
+            ? fromEngine(
+                list,
+                arranged!,
+                axisOf(governing),
+                // A mind map reads out from its middle both ways: a cross-link between two
+                // topics must not shift the columns it spans.
+                // An org chart's bars sit in its gaps as placed: its dotted lines find their own room.
+                governing.orgchart
+                  ? []
+                  : governing.mindmap
+                    ? with_.filter(r => offTree.has(`${r.a}\0${r.b}`))
+                    : with_,
+              )
             : baseLayout(list, layout, pairs, with_, lines, spacing);
       // Labels that fit in a pocket on their own edge leave their gap as it is; only the gaps
       // whose labels have nowhere else to go widen.
@@ -3605,6 +3939,7 @@ function layoutPass(
           rooms,
           decisionsIn(scope),
           (plain ?? base).positions,
+          { ordered: !!order },
         );
         base.positions = folded.positions;
         fold = folded.fold;
@@ -3622,7 +3957,7 @@ function layoutPass(
           rooms,
           decisionsIn(scope),
           (plain ?? base).positions,
-          { fewest: 2, room: 0 },
+          { fewest: 2, room: 0, ordered: !!order },
         );
         base.positions = folded.positions;
         fold = folded.fold;
@@ -3637,7 +3972,7 @@ function layoutPass(
           rooms,
           decisionsIn(scope),
           (plain ?? base).positions,
-          { aspect: PACKED_FOLD_ASPECT, fewest: 2 },
+          { aspect: PACKED_FOLD_ASPECT, fewest: 2, ordered: !!order },
         );
         base.positions = folded.positions;
         fold = folded.fold;
@@ -3648,6 +3983,53 @@ function layoutPass(
         for (const [id, p] of base.positions)
           base.positions.set(id, { x: p.x + room.left - GROUP_INSET, y: p.y + room.top });
       const off = offsets(base.axis, base.positions);
+      let extraRight = 0,
+        extraBottom = 0;
+      if (scope !== 'root' && fold && list.every(n => n.type === 'node')) {
+        const boxes = new Map(
+          list.map(n => {
+            const p = base.positions.get(n.id)!,
+              o = off.get(n.id)!;
+            return [n.id, { ...n, ...o, x: p.x + o.x, y: p.y + o.y }] as const;
+          }),
+        );
+        const turns = { min: Infinity, max: -Infinity };
+        wrapLanes(
+          [{ scope, fold }],
+          m.edges.filter(e => boxes.has(e.source) && boxes.has(e.target)),
+          boxes,
+          immediate,
+          Math.max(m.routing.portGap ?? 16, m.routing.edgeGap ?? 16),
+          turns,
+        );
+        const right = fold.axis === 'right',
+          axis = right ? 'x' : 'y',
+          size = right ? 'w' : 'h';
+        const gutter = GROUP_INSET - LANE_PITCH;
+        const occupied = Math.max(...[...boxes.values()].map(b => b[axis] + b[size]));
+        const before = Math.max(0, -turns.min - (right ? gutter : 0));
+        // Keep an authored position free when the leading gutter would push a sibling onto it.
+        const hitsAnchor =
+          before &&
+          m.hints.some(h => {
+            if (h.type !== 'pin' && h.type !== 'stay') return false;
+            const box = boxes.get(h.id);
+            if (!box) return false;
+            const anchor = { ...box, x: h.x, y: h.y };
+            return [...boxes.values()].some(
+              b =>
+                b.id !== h.id &&
+                clearance(b, anchor) >= 0 &&
+                clearance({ ...b, [axis]: b[axis] + before }, anchor) < 0,
+            );
+          });
+        if (before && !hitsAnchor)
+          for (const [id, p] of base.positions)
+            base.positions.set(id, { ...p, [axis]: p[axis] + before });
+        const after = Math.max(0, turns.max - occupied - gutter);
+        if (right) extraRight = after;
+        else extraBottom = after;
+      }
       const hints = !leaves.size
         ? m.hints
         : m.hints.map(h =>
@@ -3655,10 +4037,11 @@ function layoutPass(
               ? { ...h, x: h.x - off.get(h.id)!.x, y: h.y - off.get(h.id)!.y }
               : h,
           );
-      const pos = refine(list, base.positions, hints, scope, diagnostics, base.axis);
+      const directRooms = rooms.filter(r => r.direct);
+      const pos = refine(list, base.positions, hints, scope, diagnostics, base.axis, directRooms);
       if ('followed' in base && base.followed) following.set(scope, holder!);
       else following.delete(scope);
-      return { base, fold, pos, off };
+      return { base, fold, pos, off, extraRight, extraBottom };
     };
     const drawnBox = (n: Item, at: ReturnType<typeof lay>) => {
       const p = at.pos.get(n.id)!,
@@ -3675,15 +4058,18 @@ function layoutPass(
     // An engine spaces ranks by its rank gap and neighbours by its node gap.
     const spill = !leaves.size
         ? { w: 0, h: 0 }
-        : governing?.engine
-          ? (() => {
-              const along = spillOf(governing.engine.params.rankGap ?? 52),
-                across = spillOf(governing.engine.params.nodeGap ?? 24);
-              return axisOf(governing) === 'right'
-                ? { w: along, h: across }
-                : { w: across, h: along };
-            })()
-          : { w: spillOf(layout.gap), h: spillOf(layout.gap) },
+        : // An org chart centers each slot on its drawn box, which may spill any amount.
+          governing?.orgchart
+          ? { w: Infinity, h: Infinity }
+          : governing?.engine
+            ? (() => {
+                const along = spillOf(governing.engine.params.rankGap ?? 52),
+                  across = spillOf(governing.engine.params.nodeGap ?? 24);
+                return axisOf(governing) === 'right'
+                  ? { w: along, h: across }
+                  : { w: across, h: along };
+              })()
+            : { w: spillOf(layout.gap), h: spillOf(layout.gap) },
       diagnosed = diagnostics.length;
     let laid = lay(spill);
     if (
@@ -3748,7 +4134,7 @@ function layoutPass(
           shift[a] +
           nest * SOFT_PAD
         : 0;
-    return { w: extent('x', 'w'), h: extent('y', 'h') };
+    return { w: extent('x', 'w') + laid.extraRight, h: extent('y', 'h') + laid.extraBottom };
   }
   /**
    * A `cells` group's members, edge to edge from its content origin. The cells keep this place:
@@ -3761,7 +4147,12 @@ function layoutPass(
       sizeOf = (id: string) => m.hints.find(h => h.type === 'size' && h.id === id),
       out = layoutCells(
         kids.map(o => {
-          const hint = sizeOf(o.id);
+          const hint = sizeOf(o.id),
+            // A table's row is sized from its glyph, name and type, unless a `size` line says.
+            row =
+              layout.table && o.row && hint?.type !== 'size'
+                ? rowSize(o.label, o.row, look)
+                : undefined;
           return {
             id: o.id,
             label: o.label,
@@ -3769,7 +4160,9 @@ function layoutPass(
             ...(typeof o.span === 'number' ? { span: o.span } : {}),
             ...(hint?.type === 'size'
               ? { size: { width: hint.width, height: hint.height, minHeight: hint.minHeight } }
-              : {}),
+              : row
+                ? { size: { width: row.w, height: row.h } }
+                : {}),
           };
         }),
         {
@@ -3777,12 +4170,41 @@ function layoutPass(
           ...(layout.columns ? { columns: layout.columns } : {}),
         },
         look,
-        title,
+        // A table's rows reach across `min-width=`, so its frame and rows share one width.
+        layout.table ? Math.max(title, layout.minWidth) : title,
       );
     placeCells(scope, kids, out.boxes);
     cellBands.set(scope, cellsBandFor(look.groupTitle.lineHeight));
     // A marker's tail is drawn past the frame; the frame holds only the cells.
     return { w: Math.max(out.w, title), h: out.h };
+  }
+  /**
+   * A timeline scope: every member a row placed by date (`layoutTimeline`), its frameless
+   * groups the bands. Each row's box is its whole row, so lines from outside reach its side.
+   */
+  function arrangeTimeline(scope: string, kids: ModelObject[], layout: ModelLayout) {
+    const ids = new Set(kids.map(o => o.id)),
+      links = model.edges.filter(e => onChart.has(e.id) && ids.has(e.source) && ids.has(e.target));
+    const { plan, rects, drawn } = layoutTimeline(
+      kids,
+      (m.dissolvedGroups ?? []).filter(g => g.parent === scope),
+      layout.timeline!,
+      look,
+      links,
+      id => {
+        const order = m.hints.find(h => h.type === 'order' && h.scope === id);
+        return order?.type === 'order' ? order.ids : [];
+      },
+      scope,
+    );
+    for (const o of kids) {
+      const r = rects.get(o.id) ?? { x: plan.bounds.x, y: plan.bounds.y, w: 24, h: 20 };
+      items.set(o.id, { ...o, w: round(r.w), h: round(r.h) });
+      local.set(o.id, { x: round(r.x), y: round(r.y) });
+      bases.set(o.id, { x: r.x, y: r.y });
+    }
+    timelinePlans.set(scope, { plan, ids: kids.map(o => o.id), edges: drawn });
+    return { w: plan.bounds.w, h: plan.bounds.h };
   }
   /** A byte or bit layout: one width per unit, a ruler under the title band, run-on fields. */
   function arrangeUnits(scope: string, kids: ModelObject[], layout: ModelLayout) {
@@ -3919,7 +4341,22 @@ function layoutPass(
   }
 
   const objects: SceneObject[] = [];
+  const timelines: PlacedTimeline[] = [];
   const place = (scope: string, origin: Pos, depth: number) => {
+    const tl = timelinePlans.get(scope);
+    if (tl) {
+      const box = objects.find(o => o.id === scope);
+      timelines.push({
+        ...tl.plan,
+        scope,
+        x: origin.x,
+        y: origin.y,
+        dx: origin.x - (box?.x ?? 0),
+        dy: origin.y - (box?.y ?? 0),
+        ids: tl.ids,
+        edges: tl.edges,
+      });
+    }
     for (const o of children.get(scope) ?? []) {
       const item = drawn.get(o.id) ?? items.get(o.id)!,
         l = local.get(o.id)!,
@@ -3950,6 +4387,8 @@ function layoutPass(
   };
   place('root', { x: 0, y: 0 }, 0);
   const plans = planCorridors(corridorScopes, objects, ranking, immediate, spacing);
+  for (const [id, plan] of orgPlans(m, objects, arranged && orgStacked.get(arranged)))
+    plans.set(id, plan);
   const lanes = wrapLanes(
     folds,
     m.edges,
@@ -3981,7 +4420,12 @@ function layoutPass(
   }
   for (const o of objects) if (o.code) diagnostics.push(...codeNotes(o, m, look));
   settleLegendShades(m);
-  diagnostics.push(...paletteNotes(m), ...legendNotes(m));
+  diagnostics.push(
+    ...paletteNotes(m),
+    ...legendNotes(m),
+    ...orderNotes(m),
+    ...packNotes(m, objects),
+  );
   for (const w of m.warnings) diagnostics.push({ level: 'warning', ...w, ids: [] });
   // `refine` works in scope-local positions; put each ghost on the stage beside its object.
   for (const d of diagnostics) {
@@ -3993,11 +4437,11 @@ function layoutPass(
   const index = new Map(m.objects.map((o, i) => [o.id, i]));
   objects.sort((a, b) => index.get(a.id)! - index.get(b.id)!);
   const scene: Scene = {
-    model: m,
+    model,
     title: m.title,
     objects,
     byId: new Map(objects.map(o => [o.id, o])),
-    edges: m.edges.map(e => {
+    edges: model.edges.map(e => {
       const lane = lanes.get(e.id),
         plan = lane ? undefined : plans.get(e.id);
       return lane ? { ...e, lane } : plan ? { ...e, plan } : e;
@@ -4005,9 +4449,103 @@ function layoutPass(
     diagnostics,
     look,
     cells: chrome,
+    ...(timelines.length ? { timelines } : {}),
   };
   packFolds.set(scene, { groups: foldGroups, wrap: wrapRoot });
   return scene;
+}
+
+/**
+ * A `row` or `column` places its children in declaration order, so an edge to an earlier child
+ * runs backwards. When no edge among the children closes a loop, an order exists that makes every
+ * edge run forwards; name it. Loops are left alone: one backwards edge there is the author's.
+ */
+function orderNotes(m: Model): Diagnostic[] {
+  const out: Diagnostic[] = [],
+    parent = new Map(m.objects.map(o => [o.id, o.parent])),
+    scopes = ['root', ...m.objects.filter(o => o.type === 'group').map(o => o.id)];
+  for (const scope of scopes) {
+    const layout = layoutFor(m, scope);
+    if ((layout.algorithm !== 'row' && layout.algorithm !== 'column') || layout.engine) continue;
+    const order = m.hints.find(h => h.type === 'order' && h.scope === scope);
+    let kids = m.objects.filter(o => o.parent === scope).map(o => o.id);
+    if (order?.type === 'order')
+      kids = [
+        ...order.ids.filter(id => kids.includes(id)),
+        ...kids.filter(id => !order.ids.includes(id)),
+      ];
+    if (kids.length < 2) continue;
+    const at = new Map(kids.map((id, i) => [id, i])),
+      child = (id: string | undefined): string | undefined =>
+        id === undefined || at.has(id) ? id : child(parent.get(id));
+    const links = m.edges.flatMap(e => {
+      const a = child(e.source),
+        b = child(e.target);
+      return e.directed !== false && e.constraint !== false && a && b && a !== b
+        ? [{ id: e.id, a, b }]
+        : [];
+    });
+    const back = links.filter(l => at.get(l.b)! < at.get(l.a)!);
+    if (!back.length) continue;
+    // Kahn's sort, taking the earliest ready child each time, so the fix moves as little as it can.
+    const ins = new Map(kids.map(id => [id, links.filter(l => l.b === id).length])),
+      sorted: string[] = [];
+    while (sorted.length < kids.length) {
+      const next = kids.find(id => ins.get(id) === 0 && !sorted.includes(id));
+      if (!next) break;
+      sorted.push(next);
+      for (const l of links) if (l.a === next) ins.set(l.b, ins.get(l.b)! - 1);
+    }
+    if (sorted.length < kids.length) continue;
+    const row = layout.algorithm === 'row',
+      where = scope === 'root' ? 'the root' : scope,
+      edges = back.map(l => l.id),
+      targets = [...new Set(back.map(l => l.b))],
+      first = targets[0],
+      callers = back.filter(l => l.b === first).map(l => l.a),
+      list = (ids: string[]) =>
+        ids.length < 2 ? ids.join('') : `${ids.slice(0, -1).join(', ')} and ${ids.at(-1)}`;
+    out.push({
+      level: 'info',
+      code: 'order-backward',
+      message: `${edges.length === 1 ? 'Edge' : 'Edges'} ${list(edges)} ${edges.length === 1 ? 'runs' : 'run'} ${row ? 'left' : 'up'} in ${where}, because a ${layout.algorithm} keeps declaration order. Move ${first} ${row ? 'after' : 'below'} ${list(callers)}${targets.length > 1 ? ', or' : ' or'} write \`order ${scope} ${sorted.join(' ')}\` to make every edge in it run ${row ? 'right' : 'down'}.`,
+      line: layout.line || m.objects.find(o => o.id === first)?.line,
+      ids: [scope, ...edges],
+    });
+  }
+  return out;
+}
+
+/**
+ * A long row or column of plain boxes with no edges of their own (a checklist, a set of
+ * follow-ups) packs into a cells grid; edges still reach the group. Name the line that does it.
+ */
+function packNotes(m: Model, objects: SceneObject[]): Diagnostic[] {
+  const ends = new Set(m.edges.flatMap(e => [e.source, e.target]));
+  return objects.flatMap(g => {
+    const layout = layoutFor(m, g.id);
+    if (g.type !== 'group' || layout.engine) return [];
+    if (layout.algorithm !== 'row' && layout.algorithm !== 'column') return [];
+    const kids = m.objects.filter(o => o.parent === g.id);
+    const plain = kids.every(
+      o =>
+        o.type === 'node' &&
+        !o.code &&
+        (o.shape === 'box' || o.shape === 'pill') &&
+        !ends.has(o.id),
+    );
+    if (kids.length < 3 || !plain || Math.max(g.w, g.h) < 2.5 * Math.min(g.w, g.h)) return [];
+    const columns = Math.ceil(Math.sqrt(kids.length));
+    return [
+      {
+        level: 'info' as const,
+        code: 'pack-cells',
+        message: `${g.id} is a ${layout.algorithm} of ${kids.length} boxes with no edges of their own, ${g.w}×${g.h}. \`layout ${g.id} cells columns=${columns}\` packs them into a grid; edges still reach ${g.id}.`,
+        line: layout.line || g.line,
+        ids: [g.id],
+      },
+    ];
+  });
 }
 
 /** What `check` says about a code node: an unknown language, long lines and a clipped body. */

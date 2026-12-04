@@ -1,5 +1,129 @@
 # @draftably/editor
 
+## 0.14.0
+
+### Minor Changes
+
+- 2a41e83: Reuse clear fixed-row routes after card resizes and check crowded layouts against fresh routing.
+- 2a41e83: Add an opt-in compact search grid for fixed-row schema resizes. Use full routing on small drawings and shorten detours through the gaps between cards.
+
+### Patch Changes
+
+- c962cb0: Route lines about twice as fast in full quality, with the same drawings.
+- e1e1531: Leave room for labels when overlapping siblings move apart.
+- 29dd359: Mark edge strokes, marker outlines, and projected nodes so border audits check the drawing.
+
+## 0.13.0
+
+### Patch Changes
+
+- 6d81934: Fix a rare crash in the router's corridor pass when an earlier move had reshaped a line, and keep a blocked line from a code range on that range's row.
+
+## 0.12.0
+
+### Minor Changes
+
+- a2f2e89: A label on a mind-map branch or an org-chart reporting line no longer takes that line out of the tree. The line keeps its place and draws its label between the columns, so the topics or people under it stay in the chart. A label never changes which lines form the tree: write a dotted-line report or a cross-link with `kind=async`.
+
+### Patch Changes
+
+- 0cba7b6: When a generated lane is blocked, retry its entry and exit so the arrow can clear the boxes.
+- 67a7555: Keep edge labels on short arrows when the label fits between the two boxes.
+- b15b2f1: Give an arrow room beside a box or group when the surrounding space is open.
+- 7dfc0c4: Keep arrowheads visible beside short labels when the text fits with less padding.
+- a01426e: Draw the same arrow paths in Compare and in the editor for a diagram file.
+- 91bbcf3: Reserve room for return arrows inside folded groups and keep a clear approach through their turns.
+- fdd349a: Incoming and outgoing edges can exchange ports on the same box side to avoid a crossing. A straight connection can slide with both ends aligned when the other box has room.
+- fb2a61c: Give a crowded arrow another route when it can clear a box or frame without increasing the routing cost.
+- c5ff4ae: Keep live edge labels and routes aligned when fonts, group titles, or code captions change.
+
+## 0.11.1
+
+### Patch Changes
+
+- 2370558: Share one SVG-to-PNG step between the CLI and the render service.
+- ae52127: The code Editor keeps a change the file made to another field while it was open, and saves your edit on top of it. It still refuses a save when the file changed the same field.
+- 4678867: A Code editor save made while the file is still redrawing now waits for the new version and applies to it, so it no longer writes over a change the file made meanwhile. A pasted table keeps its editor draft when it gets its name from the file, and a save goes to the file the edit was made in while another file opens.
+- 21cbcff: The Editor draws a mind map's branches and an org chart's reporting lines as the saved file draws them after a rename, reverse, delete or quick extend. It refuses to delete a line that stands in for a table row's `->` line, and says to remove the `->` from the table's body. Timeline links on the chart now carry their edge's `data-id` in the export and the Editor, so a host can find them.
+- 48bc8d6: `draftably url` prints image URLs on `https://draftably.dev/api`. The render service no longer answers on `api.draftably.dev`.
+
+## 0.11.0
+
+### Minor Changes
+
+- ae3414b: New releases use the Functional Source License, FSL-1.1-MIT, in place of MIT. You can use, change and redistribute the code for any purpose except a competing commercial product or service. Each release becomes MIT two years after its release date. Versions already on npm (0.10.0 and older) stay MIT.
+
+### Patch Changes
+
+- 7b61ef4: PNG scaling and font naming now live in one shared module, so the hosted render service draws the same pixels as `draftably inspect --png`. Output is unchanged.
+- 9d8883d: New `draftably url <file>` prints an image URL that draws the file on the hosted render service (SVG, or PNG with `--png`). The URL holds the source in the mermaid.ink `pako:` form.
+- 7b61ef4: Note and footnote links now go through `links.resolve` like node links, so a host resolves every link the same way. A long-lived host keeps at most 64 palettes for custom canvas colors.
+- 8753fa9: `draftably import` reads a Mermaid file whose first line is a bare `flowchart` or `graph` (no direction) as Mermaid.
+- 8753fa9: Mermaid import reads labels with linkedom as well as with a browser or JSDOM document, so the hosted render service can import Mermaid.
+
+## 0.10.0
+
+### Minor Changes
+
+- 25852bf: PNG exports and copies carry the .draft source as a faint strip of pixels below the drawing, so the source survives sites that strip PNG metadata. Pasting such a PNG into the app, or reading it with the CLI, opens the source from the pixels. Turn it off with --no-source-strip or the export dialog's "Also as a pixel strip" box.
+- 76fe166: Draw database tables: a group body lists its columns, `layout g table` draws keys and types, and `-> table.column` draws a crow's-foot line. Adds the line ends `one`, `many`, `zero-or-one`, `zero-or-many` and `one-or-many`, and `head=`/`tail=` on `legend line`.
+- bb96cfe: Draw mind maps: `layout root mindmap root=<id>` puts a topic in the middle with its branches left and right. Each branch takes a color, branch lines draw without arrowheads, and labelled edges stay as cross-links. `layout <group> mindmap` draws one inside a group.
+- 61825b7: Put icons in boxes: `icon=database` draws a Lucide icon before a node's label, `icon-pos=top` draws it as a large tile over the label, and `icon=` also works on a group's title band and a legend entry. `prefix:name` (`logos:aws-lambda`) reads any installed `@iconify-json/<prefix>` set. One-color icons follow the theme's text color. `draftably icons <word>` finds names, and `check` suggests a close name for an unknown one.
+- 7704141: Edit code tables in the Editor: double-click a code node to edit its body on the canvas. A `table=on` node opens as a grid of cells, with Tab and Enter moving between cells and a spreadsheet paste filling them. Paste spreadsheet cells or a Markdown table on the canvas to add a table node. Code tables also read pasted Markdown and psql tables with their `:---:` alignment and `(3 rows)` footer, the header rule is softer and ends at the last column, and a code caption band has a light tint.
+- 9e31121: Draw org charts: `layout root orgchart root=<id>` places people top down, with one bus line per manager and no arrowheads. Rows of leaf reports stack into columns while the chart is wider than `fit=` asks (`leaves=auto|stack|split|row`). `role=assistant` hangs a report beside its manager's stem, and `role=vacant` draws an open role with a dashed outline.
+- dc93b3f: Code range labels now sit outside the box's right edge, just above a leader from a dot inside the edge, all at the same x. The labels count as part of the node, so layouts, lines and bounds keep clear of them. A line that leaves a labeled range on the right leaves along its leader, and no line crosses a label or a leader. `labels=inside` on the code node keeps the labels in the column inside the box.
+
+### Patch Changes
+
+- 86a9834: Code tables are read once into a table model that the drawing and the Editor share. An alignment you choose in the Editor now stays when the column's values change, and a saved table always reads back to the same cells.
+
+## 0.9.0
+
+### Minor Changes
+
+- c34d585: Add table=on to code nodes: a header rule, aligned columns and right-aligned number columns, with no boxed cells.
+- 4073fa0: Add timelines: `layout <group> timeline` places nodes on a real date axis as rows in bands, with open, unknown-start and partial-step spans, milestone rules, a today rule, a generated legend and an optional zoom panel. A timeline sits beside ordinary boxes, and lines join its rows to them.
+
+  Mermaid `gantt` charts and dated `timeline` charts now import as native timelines: `draftably import`, `draftably migrate` and the `@draftably/mermaid` drop-in keep Mermaid's computed dates and draw `after` dependencies as arrows.
+
+### Patch Changes
+
+- 3f77d2b: PNG and PDF exports draw arrows, geometric shapes, box drawing and check marks (→ ← ◆ ◇ ✓) instead of empty boxes. The bundled fonts now carry these symbols.
+- caca35c: `vary` ranks a much tighter variant with no more bends and shorter lines first, so two groups feeding one get the stacked compound flow; the editor's **Compare** cards also name a narrower or wider drawing.
+- 6c536fe: Code nodes draw the characters as typed: `==`, `!=`, `>=` and `->` no longer turn into ligatures in the viewer, SVG, PNG or PDF.
+- b7f43ad: A group whose title needs a wider frame than its content now centers the content, so the left and right insets match. Before, all the extra width went to the right side.
+- 443cceb: A code range's label no longer covers code. When a range has a label, the code node keeps a label column on its right: the code wraps before it, and every label starts at the same x, level with its range's first line. Labels on next-door or shared lines stack onto free rows, and a label longer than about 170px ends with `…`.
+
+## 0.8.0
+
+### Minor Changes
+
+- 609b3d7: check warns on a line break escaped twice (`literal-newline`), names the order that turns backward edges in a row or column (`order-backward`), suggests cells for a long row of boxes with no edges (`pack-cells`), and under --metrics suggests the other root direction when it removes most bends (`direction-bends`).
+
+### Patch Changes
+
+- 2821fb9: Lines leave and enter a box square, never along its border. A line to a table meets it on the header band, several lines into one group fan out round the middle of its side, and the router prefers a forward exit and facing bottom and top ports over a loop round the outside. Two lines out of one side that cross just past it swap ports.
+- 4703419: `color=amber` draws a clear warm yellow instead of ochre. Amber 400 and 500 are lighter and keep their full color, and the pale amber shades are a little lighter to make room. Text on amber stays above 8:1 contrast. Orange, red, stone and the other families do not change. A theme's gold `secondary` (Signal, Blueprint) keeps its anchor shade, and its other shades follow the same lighter amber ramp.
+- 8f209cc: The editor's Import text diagram opens a dialog to paste Mermaid, DOT or D2 text. It draws the result and lists what the import changes as you paste. The empty canvas offers Paste Mermaid or DOT and Write source, and the toolbar Source button shows its name.
+- 424d4f6: Keep a group's fill inside its border where a line crosses it, and draw touching parts of a soft group as one seamless tinted region.
+- a33dc44: Copy image in the editor puts only a PNG on the clipboard. Pasting gives the rendered diagram and never SVG markup as text. Copy SVG markup still copies the markup.
+- 58f2712: A long group title wraps to the content width when no word would break, so the frame no longer widens to 240 px around a narrow column. A folded flow puts sibling branches that wrap into the next row last, so their wrap lines cross no sibling edge. draftably vary offers compound-flow for a grouped spring or grid root, and ranks a variant first when it removes most bends at a similar width or is much smaller with shorter lines.
+- dc74563: Edge labels keep clear of soft-group titles. A label that would hide other lines in a bundle wraps narrower or takes a clear pocket on its own route.
+- f7e76e2: Lines keep clear of group titles and sit in the middle of narrow gaps. A line into a member's top passes beside its group's title instead of round the group, so a chain of single-box groups reads straight down. No line runs through a soft group's title text. A lone line between two group borders runs down the middle of the gap. `check --metrics` notes `crossing-detour` when a raised `crossing-penalty` sends a line on a long detour to avoid one crossing.
+
+## 0.7.0
+
+### Minor Changes
+
+- 884a002: Add code nodes: shape=code with a <<TAG heredoc body, drawn in JetBrains Mono with exact indentation, sized to the listing, with wrap, line numbers and check notes for long or cut-off lines.
+- ad2c8a9: Color code nodes by language: `lang=sql`, `python`, `ts`, `js`, `json`, `yaml`, `sh` and `diff` color keywords, strings, numbers, comments and names in each theme's own colors at 4.5:1 contrast, and diff lines get green and red bands.
+- 57965e9: Name line ranges of a code node with `range sql.copy1 lines=3-6 "label"` or `match="regex" span=n`. A range draws a tinted band, a margin bar and a label without moving anything, and `sql.copy1` works in `edge` (the line meets the range's middle line), `note near=` and `state`.
+- 43dd8ff: Read a code node's body from a file with `src="queries/orders.sql#L10-L40"`, relative to the `.draft`. `lang=` and `start=` default from the file, the viewer redraws when the file changes, and every export inlines the code so an exported image opens on its own. The static app draws a placeholder that names the file, and `check` reports a missing file, a range past its end and a path outside the served folder.
+
+### Patch Changes
+
+- 6a0cd1e: Document code nodes on every docs surface: a Code page in the docs sidebar, a "Code behind a step" recipe, the `src=` safety limits, and a `code-review` example with SQL, a diff, named ranges and edges that end on a range. The docs site's `.draft` highlighter now reads a code node's body as text, not as statements. The `code-wrap` and `code-clip` warnings now read "1 line wraps" and "1 line is cut off". A refused `src=` path in the CLI now names the `.draft` file's git root (or its folder) instead of "the folder draftably serves".
+
 ## 0.6.0
 
 ### Minor Changes

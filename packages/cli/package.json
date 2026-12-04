@@ -1,8 +1,8 @@
 {
   "name": "draftably",
   "private": false,
-  "version": "0.15.0",
-  "license": "MIT",
+  "version": "0.23.0",
+  "license": "FSL-1.1-MIT",
   "description": "Local diagram DSL viewer and CLI.",
   "type": "module",
   "bin": {

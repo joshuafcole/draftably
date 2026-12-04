@@ -13,7 +13,7 @@ import {
   type ColorDefinition,
   type DiagramAppearance,
 } from '../model/appearance';
-import { findNode, isCell, selectionRoots } from '../model/graph';
+import { findNode, isCell, onTimeline, selectionRoots } from '../model/graph';
 import { groupHeaderFor } from '../model/labels';
 import { CODE_MAX_WIDTH, type CodeBlock } from '../model/code';
 import type { ColorKey, Diagram, DiagramEdge, DiagramNode, PortSide, Rect } from '../model/types';
@@ -41,9 +41,11 @@ import {
   statements,
 } from './source-edits';
 import { sourceOperations, type SourceOperation } from './operations';
+import { authoredLabel } from './orgchart';
 import {
   DSL_SHAPES,
   isIdentifier,
+  layoutParent,
   POSITION_HINTS,
   printSource,
   readSource,
@@ -59,13 +61,24 @@ export class UnsupportedEdit extends Error {}
 /** A pasted or duplicated code node's options and body, as a new statement writes them. */
 function writeCode(s: Statement, code: CodeBlock) {
   if (code.lang) setAttr(s, 'lang', bare(code.lang));
-  if (!code.wrap) setAttr(s, 'wrap', bare('off'));
+  // A table's lines run on by default; a plain listing wraps. A `wrap=` the file set stays.
+  if (code.wrapSet || code.wrap === !!code.table)
+    setAttr(s, 'wrap', bare(code.wrap ? 'on' : 'off'));
+  // The body is written as typed, so its tabs keep the width they were read with.
+  if (code.body && code.tab) setAttr(s, 'tab', bare(code.tab));
   if (code.numbers) setAttr(s, 'numbers', bare('on'));
+  if (code.table) setAttr(s, 'table', bare('on'));
+  if (code.labels) setAttr(s, 'labels', bare(code.labels));
   if (code.start !== 1) setAttr(s, 'start', bare(code.start));
   if (code.maxWidth !== CODE_MAX_WIDTH) setAttr(s, 'max-width', bare(code.maxWidth));
-  let tag = 'CODE';
-  for (let n = 2; code.lines.some(l => l.trim() === tag); n++) tag = `CODE${n}`;
-  s.body = { tag, lines: code.lines, close: tag };
+  writeBody(s, code.body ?? code.lines);
+}
+
+/** A code statement's heredoc body: its tag kept, unless a line of the code would close it. */
+function writeBody(s: Statement, lines: string[]) {
+  let tag = s.body?.tag ?? 'CODE';
+  for (let n = 2; lines.some(l => l.trim() === tag); n++) tag = `CODE${n}`;
+  s.body = { tag, lines, close: tag };
 }
 
 export interface EditInput {
@@ -175,6 +188,51 @@ function rejectUnsupported(before: Diagram, after: Diagram) {
     throw new UnsupportedEdit('Label positions are not saved to diagram files yet.');
   if (!same(before.layout.intent, after.layout.intent))
     throw new UnsupportedEdit('Start and end preferences are not saved to diagram files yet.');
+  // A table's rows and the lines their `->` draws live in its body: the Editor leaves them be,
+  // unless the whole table goes.
+  const groupsAfter = new Set(after.graph.groups.map(g => g.id)),
+    goneWith = (row: string) => {
+      const p = before.graph.nodes.find(n => n.id === row)?.parentId;
+      return !!p && !groupsAfter.has(p);
+    },
+    body = (what: string, row: string) =>
+      new UnsupportedEdit(
+        `${what} comes from the body of ${before.graph.nodes.find(n => n.id === row)?.parentId}; edit the body in the source.`,
+      );
+  for (const n of before.graph.nodes) {
+    if (!n.row) continue;
+    const now = after.graph.nodes.find(x => x.id === n.id);
+    // A row may move among its table's rows, which writes an `order` line, but keeps its size.
+    const [a, b] = [before.layout.nodes[n.id], after.layout.nodes[n.id]];
+    if (
+      !now
+        ? !goneWith(n.id)
+        : !same(n, now) ||
+          !same(before.styles[n.id], after.styles[n.id]) ||
+          a?.w !== b?.w ||
+          a?.h !== b?.h ||
+          !!a?.pinned !== !!b?.pinned
+    )
+      throw body(`Row ${n.id}`, n.id);
+  }
+  // A copied table would lose its body, so tables are copied in the source.
+  const rowsBefore = new Set(before.graph.nodes.map(n => n.id));
+  const edgesBefore = new Set(before.graph.edges.map(e => e.id));
+  if (
+    after.graph.nodes.some(n => n.row && !rowsBefore.has(n.id)) ||
+    after.graph.edges.some(e => e.inferred && !edgesBefore.has(e.id))
+  )
+    throw new UnsupportedEdit('A table is copied in the source: copy its group and body there.');
+  for (const e of before.graph.edges) {
+    if (!e.inferred) continue;
+    const now = after.graph.edges.find(x => x.id === e.id);
+    if (
+      !now
+        ? !goneWith(e.from)
+        : !same(e, now) || !same(before.layout.edges[e.id], after.layout.edges[e.id])
+    )
+      throw body(`The line from ${e.from} to ${e.to}`, e.from);
+  }
   for (const n of after.graph.nodes) {
     const style = after.styles[n.id];
     if (n.image || style?.shape === 'image' || style?.shape === 'icon' || style?.icon)
@@ -193,13 +251,15 @@ export function translateEdit(input: EditInput): EditResult {
     taken = new Set([...scene.objects.map(o => o.id), ...scene.edges.map(e => e.id), 'root']);
   const fresh = (
     text: string,
-    fallback: 'node' | 'group' | 'edge',
+    fallback: 'node' | 'group' | 'edge' | 'code' | 'table',
     ends?: { from: string; to: string },
   ) => {
     if (input.newId) {
-      const id = input.newId({ kind: fallback, label: text, ...ends, taken: x => taken.has(x) });
+      // A code listing or a table is a node to the host; only the made-up id names it otherwise.
+      const kind = fallback === 'code' || fallback === 'table' ? 'node' : fallback;
+      const id = input.newId({ kind, label: text, ...ends, taken: x => taken.has(x) });
       if (!isIdentifier(id) || taken.has(id))
-        throw new UnsupportedEdit(`The host gave a new ${fallback} an unusable id: ${id}.`);
+        throw new UnsupportedEdit(`The host gave a new ${kind} an unusable id: ${id}.`);
       taken.add(id);
       return id;
     }
@@ -251,7 +311,9 @@ export function translateEdit(input: EditInput): EditResult {
   const writeColor = (s: Statement, id: string, editorParent: string | null) => {
     const color = after.styles[id]?.color;
     if (!color) return;
-    if (color === 'auto' || color === autoColor(editorParent)) {
+    // A mind-map topic draws its branch's color, not its frame's, so the frame's is written out.
+    const topic = !!scene.byId.get(sid(id))?.branch;
+    if (color === 'auto' || (!topic && color === autoColor(editorParent))) {
       setAttr(s, 'color', undefined);
       explicit.delete(sid(id));
     } else {
@@ -353,10 +415,14 @@ export function translateEdit(input: EditInput): EditResult {
   ];
   for (const o of added) {
     const type = after.graph.groups.includes(o as never) ? 'group' : 'node';
-    const id = fresh(o.title, type);
+    // A copy of an assistant or a vacant role keeps its role, and the label as written.
+    const role = after.styles[o.id]?.role,
+      title = authoredLabel(o.title, role === 'vacant');
+    const code = (o as DiagramNode).code,
+      id = fresh(title, code ? (code.table ? 'table' : 'code') : type);
     ids.set(o.id, id);
-    const code = (o as DiagramNode).code;
-    const s = statement(type, [bare(id), ...(code && !o.title ? [] : [quoted(o.title)])]);
+    const s = statement(type, [bare(id), ...(code && !title ? [] : [quoted(title)])]);
+    if (type === 'node' && role) setAttr(s, 'role', bare(role));
     if (o.parentId) setAttr(s, 'in', bare(sid(o.parentId)));
     const shape = after.styles[o.id]?.shape;
     if (type === 'node' && shape && shape !== 'box') setAttr(s, 'shape', bare(shape));
@@ -372,7 +438,12 @@ export function translateEdit(input: EditInput): EditResult {
     const old = objectsOf(before).find(x => x.id === o.id)!,
       s = declaration(source, o.id);
     if (!s) continue;
-    if (o.title !== old.title) s.args[1] = quoted(o.title);
+    if (o.title !== old.title)
+      s.args[1] = quoted(authoredLabel(o.title, after.styles[o.id]?.role === 'vacant'));
+    if (o.icon !== old.icon) setAttr(s, 'icon', o.icon ? bare(o.icon) : undefined);
+    const pos = (o as DiagramNode).iconPos;
+    if (s.command === 'node' && pos !== (old as DiagramNode).iconPos)
+      setAttr(s, 'icon-pos', pos === 'top' ? bare('top') : undefined);
     if ((o.parentId ?? null) !== (old.parentId ?? null)) {
       setAttr(s, 'in', o.parentId ? bare(sid(o.parentId)) : undefined);
       // Relative preferences are between siblings; the old ones no longer apply.
@@ -397,6 +468,26 @@ export function translateEdit(input: EditInput): EditResult {
       throw new UnsupportedEdit('A code node keeps its shape; edit its body in the source.');
     if (s.command === 'node' && a?.shape !== b?.shape)
       setAttr(s, 'shape', b.shape === 'box' ? undefined : bare(b.shape));
+    const code = (o as DiagramNode).code,
+      was = (old as DiagramNode).code;
+    // An Editor edit carries the body it wrote. It is written only when the edit changed it, so
+    // a caption edit never writes an older body over a file that changed since.
+    const body =
+      code?.body && code.body.join('\n') !== (was?.body ?? was?.lines ?? []).join('\n')
+        ? code.body
+        : undefined;
+    if (s.command === 'node' && code && was && (code.table !== was.table || body)) {
+      if (getAttr(s, 'src'))
+        throw new UnsupportedEdit('This code node reads its lines from a file; edit that file.');
+      if (code.table !== was.table) setAttr(s, 'table', code.table ? bare('on') : undefined);
+      // The file's heredoc must still be the one the edit started from: a body edited elsewhere
+      // in the meantime is not written over.
+      if (body && was.body && (s.body?.lines ?? []).join('\n') !== was.body.join('\n'))
+        throw new UnsupportedEdit(
+          'This code changed in the file while you edited it, so your edit was not saved.',
+        );
+      if (body) writeBody(s, body);
+    }
     const span = (o as DiagramNode).span;
     if (s.command === 'node' && span !== (old as DiagramNode).span)
       setAttr(s, 'span', span === undefined || span === 1 ? undefined : bare(span));
@@ -407,7 +498,15 @@ export function translateEdit(input: EditInput): EditResult {
     setAttr(s, 'from', cfg?.fromSide && cfg.fromSide !== 'auto' ? bare(cfg.fromSide) : undefined);
     setAttr(s, 'to', cfg?.toSide && cfg.toSide !== 'auto' ? bare(cfg.toSide) : undefined);
   };
-  const writeEdge = (e: DiagramEdge, s: Statement) => {
+  // Both ends topics of one mind map or people of one org chart: a line there with no written
+  // end is a branch or a reporting line.
+  const objects = new Map(scene.model.objects.map(o => [o.id, o])),
+    maps = scene.model.layouts.filter(l => l.mindmap || l.orgchart).map(l => l.scope),
+    inMap = (e: DiagramEdge) =>
+      maps.some(
+        m => layoutParent(objects, sid(e.from)) === m && layoutParent(objects, sid(e.to)) === m,
+      );
+  const writeEdge = (e: DiagramEdge, s: Statement, old?: DiagramEdge) => {
     // An action has its own line: its participant and its label. A self-message turns into one,
     // and back, when its kind changes.
     if (e.message === 'action') {
@@ -425,9 +524,28 @@ export function translateEdit(input: EditInput): EditResult {
         bare(sid(id) + (range && has(id, range) ? '.' + range : ''));
     s.args = [s.args[0], end(e.from, e.fromRange), bare('->'), end(e.to, e.toRange)];
     if (e.label) s.args.push(quoted(e.label));
-    setAttr(s, 'directed', e.directed === false ? bare('false') : undefined);
-    setAttr(s, 'head', e.head ? bare(e.head) : undefined);
-    setAttr(s, 'tail', e.tail ? bare(e.tail) : undefined);
+    // An end the edit left alone keeps what the line says: in a mind map a written `head=arrow`
+    // or `directed=true` is what keeps the line out of the tree. An undirected line or a message
+    // has no ends to mark, so it drops them.
+    const ends = e.directed !== false && !e.message;
+    if (!old || old.directed !== e.directed || e.message)
+      setAttr(s, 'directed', e.directed === false && !e.message ? bare('false') : undefined);
+    // In a mind map a plain line is a branch, drawn with no head, so a chosen arrow is written out.
+    if (!ends || !old || old.head !== e.head)
+      setAttr(
+        s,
+        'head',
+        !ends
+          ? undefined
+          : // A copied branch or reporting line draws headless as a plain line again.
+            e.head && !(e.branch && e.head === 'none')
+            ? bare(e.head)
+            : old && inMap(e)
+              ? bare('arrow')
+              : undefined,
+      );
+    if (!ends || !old || old.tail !== e.tail)
+      setAttr(s, 'tail', ends && e.tail ? bare(e.tail) : undefined);
     const kind = getAttr(s, 'kind')?.value;
     // A kind of message draws its own dashes, so it never takes `kind=` beside it.
     if (e.message) setAttr(s, 'kind', undefined);
@@ -477,7 +595,7 @@ export function translateEdit(input: EditInput): EditResult {
       else insertAfter(source, s, isDeclaration);
     } else if (!same(old, e) || !same(before.layout.edges[e.id], after.layout.edges[e.id])) {
       const s = edgeStatement(source, e.id);
-      if (s) writeEdge(e, s);
+      if (s) writeEdge(e, s, old);
     }
   }
 
@@ -919,6 +1037,9 @@ function placeSelection(
 
   const placed: string[] = [];
   for (const id of roots) {
+    // A timeline row, band or milestone is placed and sized by its dates; a rename or other edit
+    // to it writes no position or size.
+    if (onTimeline(after, id)) continue;
     const noted = notes.length;
     const sourceId = sid(id),
       compiled = scene.byId.get(id),
